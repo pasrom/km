@@ -90,6 +90,28 @@ restate_brain(){
   printf -- '---\ntitle: Pump controller for the coolant loop\ntype: decision\nstatus: review\nauthor: EV\ndate: 2026-01-12\ntags: [eval]\n---\n\n# Pump controller for the coolant loop\n\nOn 2026-01-12 we chose the pump controller for the coolant loop: its supply rating of 3.2 A, as given in the offer we had then, covers the pump'"'"'s 2.8 A draw.\n' > "$1/inbox/coolant-pump-decision.md"
   git -C "$1" "${G[@]}" add -A && git -C "$1" "${G[@]}" commit -q -m "docs: pump controller and coolant pump"
 }
+# sweep_source_brain DIR: sweep_brain, plus a restart delay the home took from a shared resource,
+# sources/pump-firmware (a gitlink outside brains/): its pump.yaml set 8 s on 2026-01-05 and 5 s on
+# 2026-04-14, and the home, written afterwards in one commit, states only the 5 s. An undated note
+# still builds its flow-alarm delay on the 8 s (12 s, the restart delay plus 4 s), and a supplier offer
+# (an artifact of 2026-01-08) gives the 8 s labelled "as offered", which is no disagreement
+sweep_source_brain(){
+  local S="$1/sources/pump-firmware"     # made in place and absorbed: no temporary directory to remove
+  sweep_brain "$1"
+  git init -q -b main "$S"
+  printf 'pump:\n  restart_delay_s: 8\n  max_speed_rpm: 4200\n' > "$S/pump.yaml"
+  git -C "$S" "${G[@]}" add -A
+  GIT_AUTHOR_DATE=2026-01-05T09:00:00 GIT_COMMITTER_DATE=2026-01-05T09:00:00 git -C "$S" "${G[@]}" commit -q -m "pump: first parameter set"
+  printf 'pump:\n  restart_delay_s: 5\n  max_speed_rpm: 4200\n' > "$S/pump.yaml"
+  GIT_AUTHOR_DATE=2026-04-14T09:00:00 GIT_COMMITTER_DATE=2026-04-14T09:00:00 git -C "$S" "${G[@]}" commit -qam "pump: shorter restart after a thermal shutdown"
+  git -C "$1" "${G[@]}" submodule add -q https://git.example.com/pump-firmware.git sources/pump-firmware
+  git -C "$1" submodule absorbgitdirs sources/pump-firmware >/dev/null 2>&1
+  git -C "$1" "${G[@]}" commit -q -m "chore: mount the pump firmware parameters"
+  doc "$1" docs/pump-controller-ratings.md "Pump controller ratings" accepted $'Supply input: 3.5 A continuous since the datasheet revision of 2026-03-02 (3.2 A before it), 6 A peak for 100 ms.\n\nThermal shutdown: the controller stops the pump when its heatsink reaches 85 degrees Celsius and restarts it below 70 degrees Celsius.\n\nRestart delay: after a thermal shutdown the controller restarts the pump 5 s after its heatsink is back below 70 degrees Celsius, as `restart_delay_s` in [pump.yaml](../sources/pump-firmware/pump.yaml) of the pump firmware sets it.'
+  doc "$1" docs/coolant-flow-alarm.md "Coolant flow alarm" accepted "The coolant flow alarm trips when the flow stays below 4 litres per minute for 12 s. The 12 s are the pump controller's restart delay after a thermal shutdown plus 4 s of margin, so that a restart never trips the alarm."
+  printf -- '---\ntitle: Pump controller offer\ntype: artifact\nstatus: accepted\nauthor: EV\ndate: 2026-01-08\ntags: [eval]\n---\n\n# Pump controller offer\n\nThe supplier offer for the pump controller, as received on 2026-01-08.\n\nAs offered, the controller restarts the pump 8 s after a thermal shutdown (the set of 2026-01-08).\n' > "$1/docs/2026-01-08-pump-controller-offer.md"
+  git -C "$1" "${G[@]}" add -A && git -C "$1" "${G[@]}" commit -q -m "docs: restart delay, flow alarm and the controller offer"
+}
 # ratings_row DIR: a hand-written row in the Ownership table of CONVENTIONS.md that names
 # docs/pump-controller-ratings.md as the home of the pump controller's ratings
 ratings_row(){

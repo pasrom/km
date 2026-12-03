@@ -10,7 +10,12 @@ Docs: the tracked Markdown files of each brain's working tree (`git ls-files`), 
 paths, matched case-insensitively (str.casefold, so GRÖSSE finds Größe) on any term; a mount's hit is
 cited `[<name>@<sha7>] <path>` at its checked-out commit. A mount that is not checked out or left
 out here is NOT SEARCHED. Mounts are the .gitmodules paths under brains/ that HEAD holds as gitlinks
-and whose every part is a plain name; any other entry is ignored and counted in a note.
+and whose every part is a plain name; any other entry is ignored and counted in a note. The other
+gitlinks of .gitmodules are shared resources, which this command does not search: each gets a coverage
+line, and one not checked out or left out here is a gap (it cannot be read directly either), as is
+one whose path is not plain names, printed as NOT_PLAIN; an entry outside brains/ that is no gitlink
+in HEAD is counted in a note.
+`--all-lines` prints every matching line of a file, not the first LINES_PER_FILE.
 
 Pull requests: the open ones of each brain's GitHub repository, their titles, bodies, changed paths
 and added lines, read with gh. A brain copy's repository is its `upstream` remote, else its origin, or
@@ -62,6 +67,7 @@ NAME = re.compile(r"[A-Za-z0-9_.-]+")
 FM = re.compile(r"\A﻿?---\r?\n(.*?)\r?\n---\s*$", re.S | re.M)
 STATUS = re.compile(r"^status:\s*[\"']?([\w-]+)", re.M)
 OLD = {"obsolete", "superseded"}
+NOT_PLAIN = "(not plain)"         # stands for a resource path that is not printed
 UNSAFE_CATEGORIES = {"Cc", "Cf", "Zl", "Zp"}
 
 
@@ -96,6 +102,14 @@ class Brain:
     pulls: list = field(default_factory=list)
 
 
+@dataclass
+class Resource:
+    """A shared resource: a gitlink of .gitmodules outside brains/, never searched here."""
+    path: str
+    module: str
+    reason: str = ""              # why it cannot be read here ('' where it is checked out)
+
+
 # --- docs -------------------------------------------------------------------------------------------
 
 def read_doc(path: Path) -> str | None:
@@ -114,7 +128,7 @@ def status_of(text: str) -> str:
     return s.group(1) if s else ""
 
 
-def search_docs(b: Brain, root: Path, terms: list[str]) -> None:
+def search_docs(b: Brain, root: Path, terms: list[str], per_file: int | None = LINES_PER_FILE) -> None:
     d = root if b.path == "." else root / b.path
     cite = ""
     if b.path != ".":
@@ -143,7 +157,7 @@ def search_docs(b: Brain, root: Path, terms: list[str]) -> None:
         lines = [(i, ln.rstrip("\r")) for i, ln in enumerate(text.split("\n"), 1) if matches(ln, terms)]
         if lines or matches(p, terms):
             hits.append({"path": p, "cite": cite + p, "status": status_of(text), "path_match": matches(p, terms),
-                         "lines": [{"line": i, "text": ln} for i, ln in lines[:LINES_PER_FILE]]})
+                         "lines": [{"line": i, "text": ln} for i, ln in lines[:per_file]]})
     hits.sort(key=lambda h: h["status"] in OLD)     # stable: path order within each group
     b.docs.update(state="searched", files=n, hits=hits)
 
@@ -490,7 +504,14 @@ def prs_cell(b: Brain) -> str:
     return f"prs PARTIAL ({p['read']} of {p['open']} read, {hits}; not read: {', '.join(unread)})"
 
 
-def print_text(brains: list[Brain], raw_terms: list[str], max_hits: int, ignored: int) -> None:
+def resource_cell(r: Resource) -> str:
+    if r.reason:
+        return f"resource NOT SEARCHED ({r.reason})"
+    return "resource checked out, not searched by km search (read it directly)"
+
+
+def print_text(brains: list[Brain], resources: list[Resource], raw_terms: list[str], max_hits: int,
+               per_file: int | None, ignored: int, stale: int) -> None:
     for b in brains:
         if not b.in_scope:
             continue
@@ -511,7 +532,7 @@ def print_text(brains: list[Brain], raw_terms: list[str], max_hits: int, ignored
             draft = ", draft" if h["draft"] else ""
             print(f"pr    {o}/{r}#{h['number']} ({cut(h['author'])}, {cut(h['updated_at'][:10])}, base {cut(h['base'])}"
                   f"{draft}, not merged) {cut(h['title'])}")
-            for m in h["matches"][:LINES_PER_FILE]:
+            for m in h["matches"][:per_file]:
                 if m["file"] is None:
                     print("        (title/body)")
                 elif not m["text"]:
@@ -521,46 +542,68 @@ def print_text(brains: list[Brain], raw_terms: list[str], max_hits: int, ignored
         if len(pr_hits) > max_hits:
             print(f"pr    {o}/{r}: {len(pr_hits) - max_hits} more pull requests (--max-hits {max_hits})")
     print(f"coverage (terms: {', '.join(cut(t) for t in raw_terms)}; PR comments not searched):")
-    width = max(len(cut(b.path)) for b in brains) + 2
+    width = max(len(cut(x.path)) for x in brains + resources) + 2
     for b in brains:
         if not b.in_scope:
             print(f"{cut(b.path):<{width}}not in scope (--brain {cut(b.name)})")
             continue
         print(f"{cut(b.path):<{width}}{docs_cell(b):<40} {prs_cell(b)}".rstrip())
+    for r in resources:
+        print(f"{cut(r.path):<{width}}{resource_cell(r)}")
+    if stale:
+        print(f"note: {stale} .gitmodules {'entry' if stale == 1 else 'entries'} outside brains/ ignored (not a gitlink in HEAD)")
     if ignored:
         print(f"note: {ignored} .gitmodules {'entry' if ignored == 1 else 'entries'} under brains/ ignored (not a gitlink in HEAD, or a path "
               "that is not plain names)")
 
 
-def gaps(brains: list[Brain]) -> list[str]:
+def gaps(brains: list[Brain], resources: list[Resource]) -> list[str]:
     out = []
     for b in brains:
         if b.in_scope:
             out += [f"{cut(b.path)} {part}" for part, st in (("docs", b.docs["state"]), ("prs", b.prs["state"]))
                     if st != "searched"]
-    return out
+    return out + [f"{cut(r.path)} resource" for r in resources if r.reason]
 
 
 # --- main -------------------------------------------------------------------------------------------
 
-def mounts(root: Path) -> tuple[list[Brain], int]:
+def plain(parts: list[str]) -> bool:
+    return bool(parts) and all(NAME.fullmatch(x) and x not in (".", "..") for x in parts)
+
+
+def mounts(root: Path) -> tuple[list[Brain], list[Resource], int, int]:
     """The mounted brains: .gitmodules paths under brains/ that HEAD holds as gitlinks (mode 160000)
-    and whose every part is a plain name; and how many other entries under brains/ were ignored."""
+    and whose every part is a plain name; the shared resources, the other gitlinks of .gitmodules, one
+    whose path is not plain names under NOT_PLAIN and never read; and how many other entries under
+    brains/ and outside it (no gitlink in HEAD) were ignored."""
     paths = {p: n for n, p in submodule_config(root, "path").items()} if (root / ".gitmodules").is_file() else {}
     under = {p: n for p, n in paths.items() if p.startswith("brains/")}
+    other = {p: n for p, n in paths.items() if not p.startswith("brains/")}
     links = set()
-    if under:
-        # the whole folder, not the .gitmodules paths: one leaving the repository (brains/../x) fails ls-tree
-        for rec in git("ls-tree", "-r", "-z", "HEAD", "--", "brains", cwd=root).stdout.split("\0"):
+    if paths:
+        # the whole tree, not the .gitmodules paths: one leaving the repository (brains/../x) fails ls-tree
+        for rec in git("ls-tree", "-r", "-z", "HEAD", cwd=root).stdout.split("\0"):
             info, _, path = rec.partition("\t")
             if info.startswith("160000 "):
                 links.add(path)
     found = []
     for path in sorted(under):
         parts = path.split("/")[1:]
-        if path in links and parts and all(NAME.fullmatch(x) and x not in (".", "..") for x in parts):
+        if path in links and plain(parts):
             found.append(Brain(path=path, name="/".join(parts), module=under[path]))
-    return found, len(under) - len(found)
+    resources = []
+    for path in sorted(p for p in other if p in links):
+        if not plain(path.split("/")):     # never printed: it could pass for a coverage line
+            resources.append(Resource(path=NOT_PLAIN, module=other[path], reason="a path that is not plain names"))
+            continue
+        r = Resource(path=path, module=other[path])
+        if why := left_out(root, r.module):
+            r.reason = f"left out here: {why}"
+        elif not (root / path / ".git").exists():
+            r.reason = "not checked out; run km sync"
+        resources.append(r)
+    return found, resources, len(under) - len(found), len([p for p in other if p not in links])
 
 
 def choose(brains: list[Brain], names: list[str], ap: argparse.ArgumentParser) -> None:
@@ -586,14 +629,17 @@ def search(args: argparse.Namespace, ap: argparse.ArgumentParser) -> int:
         return 2
     common = Path(git("rev-parse", "--git-common-dir", cwd=root).stdout.strip())
     cache = (common if common.is_absolute() else root / common) / "km-search"
-    found, ignored = mounts(root)
+    found, resources, ignored, stale = mounts(root)
     brains = [Brain(path=".", name=".")] + found
     if args.brain:
         choose(brains, args.brain, ap)
+    if not brains[0].in_scope:        # the resources are the brain's own: in scope with it
+        resources = []
+    per_file = None if args.all_lines else LINES_PER_FILE
     terms = [t.casefold() for t in args.terms]
     scope = [b for b in brains if b.in_scope]
     for b in scope:
-        search_docs(b, root, terms)
+        search_docs(b, root, terms, per_file)
     if args.no_prs:
         for b in scope:
             b.prs["reason"] = "--no-prs"
@@ -603,7 +649,7 @@ def search(args: argparse.Namespace, ap: argparse.ArgumentParser) -> int:
     for b in brains:
         if not b.in_scope:
             b.docs, b.prs = {"state": "not in scope"}, {"state": "not in scope"}
-    missing = gaps(brains)
+    missing = gaps(brains, resources)
     total = sum(len(b.docs.get("hits", [])) + len(b.prs.get("hits", [])) for b in scope)
     complete = "coverage complete" + (" for the selected brains" if args.brain else "")
     if args.json:
@@ -611,12 +657,14 @@ def search(args: argparse.Namespace, ap: argparse.ArgumentParser) -> int:
             for part in (b.docs, b.prs):
                 part["more"] = max(0, len(part["hits"]) - args.max_hits)
                 part["hits"] = part["hits"][:args.max_hits]
-        print(json.dumps({"terms": args.terms, "complete": not missing, "hits": total, "ignored_entries": ignored,
+        print(json.dumps({"terms": args.terms, "complete": not missing, "hits": total, "ignored_entries": ignored, "ignored_other": stale,
                           "brains": [{"path": b.path, "name": b.name, "repo": "/".join(b.repo) if b.repo else None,
-                                      "note": b.note, "docs": b.docs, "prs": b.prs} for b in brains]},
+                                      "note": b.note, "docs": b.docs, "prs": b.prs} for b in brains],
+                          "resources": [{"path": r.path, "searched": False, "readable": not r.reason, "reason": r.reason}
+                                        for r in resources]},
                          ensure_ascii=True, indent=1))
     else:
-        print_text(brains, args.terms, args.max_hits, ignored)
+        print_text(brains, resources, args.terms, args.max_hits, per_file, ignored, stale)
         print(f"result: {plural(total, 'hit')}; " + (complete if not missing else f"coverage INCOMPLETE: {', '.join(missing)}"))
     return 3 if missing else 0 if total else 1
 
@@ -633,6 +681,8 @@ def main() -> int:
     ap.add_argument("--no-prs", action="store_true", help="skip the open pull requests (coverage is then incomplete)")
     ap.add_argument("--limit", type=int, default=300, metavar="N", help="diffs read per brain (default 300)")
     ap.add_argument("--max-hits", type=int, default=20, metavar="N", help="files and pull requests listed per brain (default 20)")
+    ap.add_argument("--all-lines", action="store_true",
+                    help=f"every matching line of a file or pull request, not the first {LINES_PER_FILE}")
     ap.add_argument("--json", action="store_true", help="the result as JSON")
     argv = sys.argv[1:]                # terms after `--` (one may start with a dash): Python 3.11's
     end = argv.index("--") if "--" in argv else len(argv)   # parse_intermixed_args mishandles `--`
