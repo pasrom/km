@@ -370,5 +370,60 @@ S quokkaline $NOPRS --brain team/beta
 { cov brains/team/beta | grep -q "docs NOT SEARCHED" && cov brains/beta | grep -q "not in scope (--brain beta)" && cov brains/gamma | grep -q "not in scope"; } \
   && ok "...and by its path under brains/ it is not" || no "--brain path ($rc: $out)"
 
+# a shared resource: a gitlink of .gitmodules outside brains/, never searched; one not checked out is a gap
+git init -q "$T/manuals" && doc "$T/manuals" m.md accepted "quokkaline in the manual" && git -C "$T/manuals" add -A && git -C "$T/manuals" commit -q -m init
+git -C "$B" submodule add -q "$T/manuals" vendor/manuals >/dev/null 2>&1 && git -C "$B" commit -q -m resource
+S quokkaline --no-prs
+{ cov vendor/manuals | grep -q "resource checked out, not searched by km search (read it directly)$" \
+  && ! grep -q "^docs .*m\.md" <<< "$out" && ! grep -q "vendor/manuals resource" <<< "$out"; } \
+  && ok "a shared resource checked out gets a coverage line, is not searched and is no gap" || no "resource checked out ($rc: $out)"
+if [ -n "$GH_STANDIN" ]; then
+S relay --brain .
+{ [ "$rc" = 0 ] && grep -qx "result: 3 hits; coverage complete for the selected brains" <<< "$out"; } \
+  && ok "...so a search with it checked out and everything else read exits 0" || no "resource exit 0 ($rc: $out)"
+git -C "$B" config submodule.vendor/manuals.update none; S relay --brain .
+{ [ "$rc" = 3 ] && cov vendor/manuals | grep -q "resource NOT SEARCHED (left out here: update = none)$" \
+  && grep -q "coverage INCOMPLETE: vendor/manuals resource$" <<< "$out"; } \
+  && ok "a shared resource left out here (update = none), though checked out, is NOT SEARCHED, exit 3" || no "resource left out ($rc: $out)"
+git -C "$B" config --unset submodule.vendor/manuals.update
+fi
+git -C "$B" submodule deinit -q -f vendor/manuals; S relay --brain . $NOPRS
+{ [ "$rc" = 3 ] && cov vendor/manuals | grep -q "resource NOT SEARCHED (not checked out; run km sync)$" \
+  && grep -q "^result: .*coverage INCOMPLETE: \(\. prs, \)\?vendor/manuals resource$" <<< "$out"; } \
+  && ok "a shared resource not checked out is NOT SEARCHED and a coverage gap, exit 3" || no "resource not checked out ($rc: $out)"
+S quokkaline --no-prs --json
+kmpy -c 'import json, sys; r = json.load(sys.stdin); assert not r["complete"] and r["resources"] == [{"path": "vendor/manuals", "searched": False, "readable": False, "reason": "not checked out; run km sync"}]' <<< "$out" \
+  && ok "...and so in --json" || no "resource json ($out)"
+S quokkaline --no-prs --brain beta
+! grep -q "vendor/manuals" <<< "$out" && ok "...and out of scope with --brain of a mount" || no "resource scope ($out)"
+git -C "$B" submodule update -q --init vendor/manuals 2>/dev/null
+# entries outside brains/ that are no plain resource: one with no gitlink in HEAD, one whose path is not plain names
+git -C "$B" config -f .gitmodules submodule.ghostres.path vendor/ghost
+SPACED="vendor/odd  docs searched (9 files, 0 hits)"
+git -C "$B" config -f .gitmodules submodule.odd.path "$SPACED"
+git -C "$B" update-index --add --cacheinfo 160000,"$BETA","$SPACED"
+git -C "$B" add .gitmodules && git -C "$B" commit -q -m "odd resources"
+S relay --brain . $NOPRS
+{ [ "$rc" = 3 ] && grep -qx "note: 1 .gitmodules entry outside brains/ ignored (not a gitlink in HEAD)" <<< "$out" \
+  && cov "\\(not plain\\)" | grep -q "resource NOT SEARCHED (a path that is not plain names)$" && ! grep -q "vendor/odd\|vendor/ghost" <<< "$out" \
+  && grep -q "coverage INCOMPLETE: .*(not plain) resource$" <<< "$out"; } \
+  && ok "a resource entry with no gitlink is counted in a note; one whose path is not plain names is a gap, never printed" || no "odd resources ($rc: $out)"
+git -C "$B" rm -q --cached "$SPACED" && git -C "$B" config -f .gitmodules --remove-section submodule.odd \
+  && git -C "$B" config -f .gitmodules --remove-section submodule.ghostres && git -C "$B" add .gitmodules && git -C "$B" commit -q -m "no odd resources"
+
+# --all-lines: every matching line of a doc and of a pull request's file, not the first three
+doc "$B" notes/many.md accepted $'kiwiline 1\nkiwiline 2\nkiwiline 3\nkiwiline 4\nkiwiline 5' && git -C "$B" add -A && git -C "$B" commit -q -m many
+S kiwiline --no-prs --brain .; n3=$(grep -c "^docs  notes/many.md:" <<< "$out")
+S kiwiline --no-prs --brain . --all-lines; n5=$(grep -c "^docs  notes/many.md:" <<< "$out")
+[ "$n3" = 3 ] && [ "$n5" = 5 ] && ok "--all-lines prints every matching line of a doc (3 without it)" || no "all-lines ($n3 $n5: $out)"
+if [ -n "$GH_STANDIN" ]; then
+pulls example-org/alpha-brain "$(pr 9 'More kiwis' "$H2")"
+printf 'diff --git a/notes/k.md b/notes/k.md\n--- a/notes/k.md\n+++ b/notes/k.md\n@@ -0,0 +1,5 @@\n+kiwiline a\n+kiwiline b\n+kiwiline c\n+kiwiline d\n+kiwiline e\n' > "$F/example-org/alpha-brain/diff/9"
+nocache; S kiwiline --brain .; p3=$(grep -c "^        notes/k.md: +kiwiline" <<< "$out")
+S kiwiline --brain . --all-lines; p5=$(grep -c "^        notes/k.md: +kiwiline" <<< "$out")
+[ "$p3" = 3 ] && [ "$p5" = 5 ] && ok "...and of a pull request (3 without it)" || no "all-lines pr ($p3 $p5: $out)"
+pulls example-org/alpha-brain
+fi
+
 [ -n "$GH_STANDIN" ] || echo "  skip: the cases that need the stand-in gh (it cannot run on Windows, see GH_STANDIN)"
 summary search_smoke
