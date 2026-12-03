@@ -6,6 +6,7 @@
 - Pull request preparation (`/km pr`)
   - Review of a PR you did not open
   - Review comments: reply and resolve
+  - Counting restatements (under step 6)
 - Approval (`km approve`)
 
 ## Review (`/km review <doc>...`)
@@ -25,7 +26,7 @@ The author's own review before sign-off, run on the docs a branch adds or change
      - **matching:** a figure that matches its home but does not link it is a non-blocking request for the link, naming the home's file and line. A doc for an outside reader (a customer `audience`) is exempt from the link request, since its reader cannot follow internal links, but not from the disagree check;
      - **retold page:** a doc that retells a page (same subject and scope, most of its content repeated) without `supersedes:`, `translates:`, `sources:` or `related:` to it, or a body link, is blocking; a `summary` that links its sources is fine;
      - **records of a moment:** a `decision` or `transcript`, or a doc whose body says it records a state at a date (minutes, a log entry, a measurement report), may quote the figures it was based on: a differing or unlinked figure there is a finding, not blocking. An `artifact` or `verbatim-block` must stand alone: no link request, but a differing figure is blocking;
-     - **origin tag:** end each such finding with `(origin: firmware|datasheet|measurement|customer document|other|unknown)`, the one that names where the value's home is, so restatements can be counted by origin;
+     - **origin tag:** end each such finding with `(origin: firmware|datasheet|measurement|customer document|other|unknown)`, the one that names where the value's home is, so restatements can be counted by origin (step 4);
    - `audience` matches the content: a doc written for a customer or other outside reader that is marked internal, or has no audience, is blocking;
    - every pinned source (`sources`, `translates`) read against the doc. `pin:stale`: `git diff` from the pinned content shows the change; a doc that has not caught up with it is blocking, one that has is pinned in step 5. `pin:old`: the source was replaced; a doc still built on it is blocking, and repinning does not fix that;
    - `related`, `supersedes`, links and `_index.md` entries in place, and the doc reachable;
@@ -33,6 +34,8 @@ The author's own review before sign-off, run on the docs a branch adds or change
    - a generated image or diagram the docs add or change (made from a source that can be rerun, not a screenshot or an instrument capture) committed without that source (the script, `.drawio` file or small input data) beside it, or a doc that does not say how to regenerate it, is blocking. A draw.io export with the diagram embedded is its own source (the doc says to edit it in draw.io). Large input data, or data the author keeps out of git, may stay external: the doc names where it is (`resource:`). Where it is unclear whether an image was generated, ask the author; do not block on a guess. `km validate` scans only `.md` files, so read the source for secrets, machine paths and names it must not carry;
    - `owner` and a realistic `review_by` for the sign-off.
 4. **Findings.** Each one names the file and line, what is wrong and the source that shows it. Blocking: wrong or unsupported facts, contradictions, two figures for the same item that disagree (outside records of a moment), a retold page without a link, validate errors, leaks, a generated image or diagram without its source or regeneration note. Not blocking but always reported: a figure that matches its home, with the request to link it. Wording, style and structure preferences are not blocking either: mention them once, briefly, or leave them out.
+
+   **Restatements line.** The review's reply ends with one line that counts the findings carrying an origin tag, by origin: `restatements: firmware 2, datasheet 1` (plain text without markup, lower case, the origins in the tag's order, an origin without a finding left out), or `restatements: none`. It is what "Counting restatements" under `/km pr` reads, so keep the format exactly.
 5. **Outcome.** Blocking findings: list them and stop. Otherwise show the user the result, and on their OK:
    - a `draft` doc goes to `status: review` first (`km approve` signs off review docs);
    - `km repin <doc>` where a pin is stale or has no hash, so the approval covers the sources just checked (run after `km approve`, it would take the approval back); no `pin:` warning is left;
@@ -57,13 +60,33 @@ Runs on a brain branch before its first push, and again before pushing new commi
    - `km:needs-human`: a doc waits for a person's sign-off, or a review thread holds a finding left unchanged (declined, "needs a person"); the PR body names who;
    - `km:blocked`: blocking findings remain. The PR body carries a table of doc, level, findings and status, and the pushed head as a line `Last reviewed: <full sha>` (replace the earlier one).
 
+   **Restatements in the PR body.** Whatever the label, the PR body carries one `restatements:` line (`/km review` step 4) on a line of its own, `restatements: none` included: the sum over the reviews this flow ran on the PR of what they found, fixed since or not; a later review adds what it newly found and never takes away (replace the earlier line). Another person's review is not added in: it carries its own line in its review body.
+
    **Whom to ask.** Before requesting anyone, each doc of the PR that waits for a person carries a `reviewed_by` entry from the review that ran: step 4 runs `/km review` step 5, which records `"ai:<model> <date>"` in the sign-off commit (a doc an AI signs off records itself in `approved_by`). A doc at level `human` needs the sign-off of a person who knows its subject: any team member, not necessarily the brain's maintainer. Request that person's review (`gh pr edit <N> --add-reviewer <login>`, or name them where you lack the rights) and name them in the PR body. Request the maintainer only to merge, and only once the PR is `km:ready`.
+
+   **Counting restatements.** A review run outside a PR leaves its line only in the chat; the count is over what reached GitHub. Read-only, per brain repo. Per PR and origin it takes the larger of the PR body's count (its last line) and the sum of the lines in its reviews' bodies, whoever wrote them: author and reviewer mostly find the same restatements, so adding both would count them twice, and a body that says `none` does not hide what a reviewer found. It reads a line in any case, with or without markup or a space after a comma, and prints what it could not read (an origin the tag does not know, no number) as `not parsed` with the PR, so nothing is dropped unseen:
+
+   ```
+   gh pr list -R <repo> --state all --limit 1000 --json number,body,reviews --jq '
+   def origins: ["firmware", "datasheet", "measurement", "customer document", "other", "unknown"];
+   def lines: [scan("(?m)^[ \\t>*_`-]*[Rr][Ee][Ss][Tt][Aa][Tt][Ee][Mm][Ee][Nn][Tt][Ss]:([^\\r\\n]*)")[0]];
+   def entries: ascii_downcase | gsub("[*_`]"; "") | split(",") | map(gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | select(. != "" and . != "none"));
+   def parse: (capture("^(?<o>.+?) ?(?<n>[0-9]+)$")? // null) as $m | if $m and (origins | index($m.o)) then {o: $m.o, n: ($m.n | tonumber)} else {bad: .} end;
+   def sums: map(select(.o)) | group_by(.o) | map({key: .[0].o, value: (map(.n) | add)}) | from_entries;
+   [.[] | {number, body: [.body // "" | lines | last // "" | entries[] | parse], reviews: [(.reviews // [])[] | .body // "" | lines[] | entries[] | parse]}] as $prs
+   | [$prs[] | (.body | sums) as $b | (.reviews | sums) as $r | origins[] | {o: ., n: ([$b[.] // 0, $r[.] // 0] | max)}] as $all
+   | [origins[] | . as $o | {o: $o, n: ([$all[] | select(.o == $o).n] | add // 0)} | select(.n > 0) | "\(.o) \(.n)"] as $out
+   | "restatements: " + (if $out == [] then "none" else $out | join(", ") end),
+     ($prs[] | . as $p | (.body + .reviews)[] | select(.bad) | "not parsed, #\($p.number): \(.bad)")'
+   ```
+
+   It prints the sum as one `restatements:` line in the review's own format, the origins in the tag's order (`none`: no PR carries a count), then the `not parsed` lines; 1000 PRs back means the list may be cut.
 
 ### Review of a PR you did not open
 
 `<repo>` is the owner/repo in the PR's URL, `<head>` its `headRefOid`, read when the review starts; fetch `pull/<N>/head` and review that tree, so findings carry its line numbers. Step 1 ignores the author's `Last reviewed:` line: it covers the docs changed since `<base>`, or on a new head since the `commit_id` of your last review there with a body (`gh api --paginate repos/<repo>/pulls/<N>/reviews --jq '.[] | select(.user.login == "<me>" and .body != "") | .commit_id' | tail -1`, `<me>` as `gh api user -q .login`; each thread reply is an empty-body review at the head of its time and would move the baseline, and the reviews this flow posts always carry a body; `<base>` if that commit no longer resolves). One review per reviewed head, the payload built with `jq -n` (findings quote text), posted with `gh api repos/<repo>/pulls/<N>/reviews --method POST --input -`: `{"commit_id": "<head>", "event": "COMMENT", "body": "<summary>", "comments": [{"path": "<file>", "line": <n>, "side": "RIGHT", "body": "<finding>"}]}`.
 - `comments`: one per finding on a line inside a hunk of `gh pr diff <N> -R <repo>` (with MCP only, the `get_files` patches); `line` is its line number in the file at `<head>`. A removed line takes `side` `LEFT` and its number in the base; a range adds `start_line` and `start_side`.
-- `body`: the verdict with the count of blocking findings, then each finding on no diff line with its file and line. Blocking findings (`/km review` step 4) come first and say so.
+- `body`: the verdict with the count of blocking findings, then each finding on no diff line with its file and line. Blocking findings (`/km review` step 4) come first and say so. Its last line is the `restatements:` line (`/km review` step 4) of the findings this review posts.
 - Never `APPROVE` or `REQUEST_CHANGES`: that is the human reviewer's call; recommend it in chat only.
 - Show the user the full review (body and line comments) and post only on their OK. Where gh cannot write (none, or 401/403 for this repo), post nothing, as in "GitHub access" (SKILL.md): give the user the payload and the exact `gh api` command. On a 422 for a line, move that comment into `body` and post again.
 - A new head gets a new review with only the findings no open thread of yours already carries; your earlier threads are settled first, as in "Review comments: reply and resolve" (reviewer side). Never delete a comment.
