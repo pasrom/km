@@ -29,6 +29,7 @@ As a Claude Code plugin:
 /km @all Zephyr RTOS                           # search all mounted brains
 /km upgrade                                    # move the brain to the installed km version
 /km queue                                      # what waits for review: docs and open PRs
+/km sweep                                      # read-only: copies of the ownership table's facts that drifted from their home
 /km check my setup                             # what this computer still needs for the brain (km doctor)
 /km sync                                       # bring this copy and a fork up to the upstream brain
 /km help                                       # all commands

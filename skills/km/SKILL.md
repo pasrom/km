@@ -6,11 +6,11 @@ description: >-
   answer a question from the brain with sources; save a note, decision or meeting transcript
   with validated frontmatter; update or supersede a page; lint; mount peer brains and correct
   them by pull request; review a brain doc or brain PR and sign it off where an AI may; prepare
-  a brain PR; the brain's review queue; set up, check, upgrade or sync a brain. Triggers: km,
-  brain, knowledge base, "save this", "was steht im brain", "ins brain speichern", "dokumentiere
-  das", "Entscheidung festhalten", Meeting-Notiz, ADR, "was wissen wir über", "check my setup",
-  "prüfe meine Einrichtung", "review mein Dokument", freigeben, "PR fürs Brain", "was wartet auf
-  Freigabe".
+  a brain PR; sweep it for drifted copies; the brain's review queue; set up, check, upgrade or
+  sync a brain. Triggers: km, brain, knowledge base, "save this", "was steht im brain", "ins
+  brain speichern", "dokumentiere das", "Entscheidung festhalten", Meeting-Notiz, ADR, "was
+  wissen wir über", "check my setup", "prüfe meine Einrichtung", "review mein Dokument",
+  freigeben, "PR fürs Brain", "was wartet auf Freigabe".
 argument-hint: question, content, brain command, help, etc.
 ---
 
@@ -46,6 +46,7 @@ Read every file a row names with the Read tool, in full, before the flow starts 
 | `lint`, `validate`, the gate, `promote`, index completeness | `${CLAUDE_SKILL_DIR}/reference/validate-and-gate.md` |
 | `review <doc>...`, `approve <doc>...` | `${CLAUDE_SKILL_DIR}/reference/review-and-pr.md`, `${CLAUDE_SKILL_DIR}/reference/pins-and-cites.md` (`pin:` findings) |
 | `pr`, review a brain PR, work its review comments | `${CLAUDE_SKILL_DIR}/reference/review-and-pr.md` (without gh also `${CLAUDE_SKILL_DIR}/reference/github-reads.md`) |
+| `sweep`, `sweep <topic>`, an ownership drift check | `${CLAUDE_SKILL_DIR}/reference/sweep.md` |
 | `queue`, `queue @<name>`, `queue @all`, "was wartet auf Freigabe" | `${CLAUDE_SKILL_DIR}/reference/queue.md` first, then `${CLAUDE_SKILL_DIR}/reference/github-reads.md`, `${CLAUDE_SKILL_DIR}/reference/review-and-pr.md` |
 | `brain add <url>`, `brain list`, `brain remove`, `brain reset`, a pin-bump PR | `${CLAUDE_SKILL_DIR}/reference/brains.md` |
 | `brain fix @<name> ...`, "fix this in @<name>", `contribute @<name> ...`, `contribute --finish <PR>` | `${CLAUDE_SKILL_DIR}/reference/brains.md`, `${CLAUDE_SKILL_DIR}/reference/review-and-pr.md`, `${CLAUDE_SKILL_DIR}/reference/validate-and-gate.md` |
@@ -80,11 +81,11 @@ Read `CONVENTIONS.md` in the repo root. If missing, offer to initialize (`/km in
 A `brains/<name>/` submodule is a **read-only, pinned mirror**: query it, cite it, resolve uphill links against it, never write in it.
 
 - **Read / cite** → the mounted submodule (pinned); a `[name@hash]` citation names a commit everyone can resolve.
-- **Occasional correction** to a foreign brain → the throwaway-clone `brain fix` flow (`${CLAUDE_SKILL_DIR}/reference/brains.md`); the submodule is untouched.
-- **You are a PRIMARY author** of a brain (a team brain you feed regularly) → do NOT author it through a submodule. Keep a **standalone clone** of that brain and work there: `git switch -c <ticket>` for one change, or `git worktree add ../<brain>-<ticket> -b <ticket>` off that clone for two at once. Merges land in the brain's own repo; a personal brain only ever *reads* it (mounted submodule, or just point at the sibling clone).
-- **Contribute without write access** (you have READ on a shared/team brain) → `contribute @<name>` (`${CLAUDE_SKILL_DIR}/reference/brains.md`): the throwaway-clone + PR (fork PR if read-only) flow, with the doc gated by the target brain's rules.
+- **Occasional correction** to a foreign brain → the throwaway-clone `brain fix` flow (`${CLAUDE_SKILL_DIR}/reference/brains.md`).
+- **You are a PRIMARY author** of a brain (a team brain you feed regularly) → do NOT author it through a submodule. Keep a **standalone clone** of that brain and work there: `git switch -c <ticket>` for one change, or `git worktree add ../<brain>-<ticket> -b <ticket>` for two at once. Merges land in the brain's own repo; a personal brain only *reads* it (mounted, or the sibling clone).
+- **Contribute without write access** (READ on a shared/team brain) → `contribute @<name>` (`${CLAUDE_SKILL_DIR}/reference/brains.md`): the throwaway-clone + PR (fork PR if read-only) flow, with the doc gated by the target brain's rules.
 
-Caveat when a brain you author in **itself mounts brains**: a fresh linked worktree has EMPTY submodule dirs until `km sync` checks them out at their pins.
+Where a brain you author **itself mounts brains**, a fresh linked worktree has EMPTY submodule dirs until `km sync`.
 
 ## Search strategy
 
@@ -102,7 +103,7 @@ Response: summary, sources (with paths), recency, gaps (km search coverage), rel
 
 After answering: if the response synthesized 3+ sources or made connections no single file holds, offer to save the synthesis as a `type: summary` document. Save it per "Writing content"; `related:` lists every source. Pin them in `sources:` too and run `km repin` on the new doc (see "Source pins" in `${CLAUDE_SKILL_DIR}/reference/pins-and-cites.md`).
 
-Do not offer for simple lookups or single-source answers. Never offer it on content from an open PR, and never base a `brain fix` on one alone: where a PR shows a merged doc is wrong, say so and point at the PR.
+No offer for simple lookups or single-source answers, never on content from an open PR, and never base a `brain fix` on one alone: where a PR shows a merged doc is wrong, say so and point at the PR.
 
 ## Writing content
 
