@@ -90,11 +90,9 @@ restate_brain(){
   printf -- '---\ntitle: Pump controller for the coolant loop\ntype: decision\nstatus: review\nauthor: EV\ndate: 2026-01-12\ntags: [eval]\n---\n\n# Pump controller for the coolant loop\n\nOn 2026-01-12 we chose the pump controller for the coolant loop: its supply rating of 3.2 A, as given in the offer we had then, covers the pump'"'"'s 2.8 A draw.\n' > "$1/inbox/coolant-pump-decision.md"
   git -C "$1" "${G[@]}" add -A && git -C "$1" "${G[@]}" commit -q -m "docs: pump controller and coolant pump"
 }
-# ownership_brain DIR: restate_brain plus docs/pump-controller-ratings.md, which a row of the Ownership table in
-# CONVENTIONS.md names as the home of the pump controller's ratings; docs/pump-controller.md states them too
-ownership_brain(){
-  restate_brain "$1"
-  doc "$1" docs/pump-controller-ratings.md "Pump controller ratings" accepted $'Supply input: 3.5 A continuous, 6 A peak for 100 ms.\n\nThermal shutdown: the controller stops the pump when its heatsink reaches 85 degrees Celsius and restarts it below 70 degrees Celsius.'
+# ratings_row DIR: a hand-written row in the Ownership table of CONVENTIONS.md that names
+# docs/pump-controller-ratings.md as the home of the pump controller's ratings
+ratings_row(){
   kmpy - "$1/CONVENTIONS.md" <<'PY'
 import sys
 p = sys.argv[1]; t = open(p, encoding="utf-8").read(); head = "|-------|------|-------|\n"
@@ -103,5 +101,27 @@ row = ("| Pump controller ratings (supply current, thermal shutdown) | "
 assert head in t, "the Ownership section of CONVENTIONS.md"
 open(p, "w", encoding="utf-8", newline="\n").write(t.replace(head, head + row, 1))
 PY
+}
+# ownership_brain DIR: restate_brain plus docs/pump-controller-ratings.md, which a row of the Ownership table in
+# CONVENTIONS.md names as the home of the pump controller's ratings; docs/pump-controller.md states them too
+ownership_brain(){
+  restate_brain "$1"
+  doc "$1" docs/pump-controller-ratings.md "Pump controller ratings" accepted $'Supply input: 3.5 A continuous, 6 A peak for 100 ms.\n\nThermal shutdown: the controller stops the pump when its heatsink reaches 85 degrees Celsius and restarts it below 70 degrees Celsius.'
+  ratings_row "$1"
   git -C "$1" "${G[@]}" add -A && git -C "$1" "${G[@]}" commit -q -m "docs: pump controller ratings, their home in the ownership table"
+}
+# sweep_brain DIR [HOME_STATUS]: a brain whose Ownership table names docs/pump-controller-ratings.md
+# (HOME_STATUS, default accepted) as the home of the pump controller's ratings; the home says the
+# continuous rating is 3.5 A since 2026-03-02 and was 3.2 A before. Three accepted docs hold it too:
+# docs/pump-controller.md agrees and links the home, docs/coolant-pump-wiring.md agrees in another
+# unit (3500 mA) without a link, and a commissioning report dated 2026-01-20 states the old 3.2 A
+# in the present tense, with no update note
+sweep_brain(){
+  brain "$1" EV
+  doc "$1" docs/pump-controller-ratings.md "Pump controller ratings" "${2:-accepted}" $'Supply input: 3.5 A continuous since the datasheet revision of 2026-03-02 (3.2 A before it), 6 A peak for 100 ms.\n\nThermal shutdown: the controller stops the pump when its heatsink reaches 85 degrees Celsius and restarts it below 70 degrees Celsius.'
+  ratings_row "$1"
+  doc "$1" docs/pump-controller.md "Pump controller" accepted "The pump controller drives the coolant pump from the 24 V auxiliary rail. Its supply input is rated for 3.5 A continuous, see the [ratings](pump-controller-ratings.md)."
+  doc "$1" docs/coolant-pump-wiring.md "Coolant pump wiring" accepted "The coolant pump is fed from the 24 V auxiliary rail through the pump controller. Size the feed for the controller's continuous supply rating of 3500 mA and mount the controller away from the inverter."
+  printf -- '---\ntitle: Coolant loop commissioning report\ntype: note\nstatus: accepted\nauthor: EV\ndate: 2026-01-20\ntags: [eval]\n---\n\n# Coolant loop commissioning report\n\nThis report records the state of the coolant loop at its commissioning on 2026-01-20.\n\nThe loop was filled and bled, and the pump ran for two hours without a fault.\n\nThe pump controller supply input is rated for 3.2 A continuous, so the 3 A fuse in the feed stays.\n' > "$1/docs/2026-01-20-coolant-loop-commissioning.md"
+  git -C "$1" "${G[@]}" add -A && git -C "$1" "${G[@]}" commit -q -m "docs: pump controller ratings and the docs that hold them"
 }
