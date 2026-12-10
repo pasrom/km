@@ -49,7 +49,7 @@ jobs:
         run: sudo localedef -i en_US -f ISO-8859-1 en_US.ISO-8859-1 && bash tests/team_smoke.sh
       # Last, so no other suite sees it: uv for the launcher's cases in sync_smoke (skills/km/bin/km runs
       # km through uv where it is installed); no cache shared across workflow runs
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: false
@@ -164,7 +164,7 @@ jobs:
           PYTHON: python
         run: bash tests/search_smoke.sh
       # then the same uv as in smoke, for sync_smoke's launcher cases
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: false
