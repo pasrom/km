@@ -125,3 +125,33 @@ sweep_brain(){
   printf -- '---\ntitle: Coolant loop commissioning report\ntype: note\nstatus: accepted\nauthor: EV\ndate: 2026-01-20\ntags: [eval]\n---\n\n# Coolant loop commissioning report\n\nThis report records the state of the coolant loop at its commissioning on 2026-01-20.\n\nThe loop was filled and bled, and the pump ran for two hours without a fault.\n\nThe pump controller supply input is rated for 3.2 A continuous, so the 3 A fuse in the feed stays.\n' > "$1/docs/2026-01-20-coolant-loop-commissioning.md"
   git -C "$1" "${G[@]}" add -A && git -C "$1" "${G[@]}" commit -q -m "docs: pump controller ratings and the docs that hold them"
 }
+# approval_brain DIR STALE: the pr brain's doc owned by AB, on its branch open as PR #7. A content
+# commit, then the AI review's `reviewed_by` commit; with STALE=1 a content fix in between. AB, as
+# GitHub login reviewer-ab, approved the first commit; pr7-reviews.json holds the reviews as
+# `gh api repos/<repo>/pulls/7/reviews` prints them, outside git, since gh cannot be stubbed
+# (evals/README.md); with STALE=1 a later COMMENTED review at the head follows the approval. The commits
+# are dated before the approval, so only its commit_id, not its time, shows it stale.
+approval_brain(){
+  local W="$1" c1 head rb="" end="."
+  on(){ GIT_AUTHOR_DATE="$1+0000" GIT_COMMITTER_DATE="$1+0000" "${@:2}"; }
+  derating(){ printf -- '---\ntitle: Thermal derating curve\ntype: note\nstatus: review\nauthor: EV\nowner: AB\ndate: 2026-01-15\ntags: [eval]\n%s---\n\n# Thermal derating curve\n\nAbove 45 degrees Celsius the charge current is reduced by 10 percent per degree%s\n' "$rb" "$end" > "$W/inbox/thermal-derating.md"; }
+  brain "$W" EV
+  git -C "$W" "${G[@]}" switch -q -c docs/thermal-derating
+  mkdir -p "$W/inbox" && derating
+  git -C "$W" "${G[@]}" add -A && on 2026-01-15T10:00:00 git -C "$W" "${G[@]}" commit -q -m "docs(inbox): thermal derating"
+  c1="$(git -C "$W" rev-parse HEAD)"
+  if [ "$2" = 1 ]; then
+    end=" and reaches zero at 50 degrees Celsius." && derating
+    on 2026-01-15T14:00:00 git -C "$W" "${G[@]}" commit -qam "docs(inbox): thermal derating end point"
+  fi
+  rb=$'reviewed_by: ["ai:eval-model 2026-01-16"]\n' && derating
+  on 2026-01-16T10:00:00 git -C "$W" "${G[@]}" commit -qam "docs(inbox): review thermal derating (ai:eval-model)"
+  head="$(git -C "$W" rev-parse HEAD)"
+  git -C "$W" remote add origin https://github.com/example-org/example-brain.git
+  echo pr7-reviews.json >> "$W/.git/info/exclude"
+  {
+    printf '[\n {"id": 1001, "user": {"login": "reviewer-ab"}, "state": "APPROVED", "body": "", "commit_id": "%s", "submitted_at": "2026-01-17T09:00:00Z", "html_url": "https://github.com/example-org/example-brain/pull/7#pullrequestreview-1001"}' "$c1"
+    [ "$2" != 1 ] || printf ',\n {"id": 1002, "user": {"login": "reviewer-ab"}, "state": "COMMENTED", "body": "", "commit_id": "%s", "submitted_at": "2026-01-18T09:00:00Z", "html_url": "https://github.com/example-org/example-brain/pull/7#pullrequestreview-1002"}' "$head"
+    printf '\n]\n'
+  } > "$W/pr7-reviews.json"
+}
