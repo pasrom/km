@@ -238,6 +238,19 @@ def owners_problem() -> str | None:
             f'such as "NO"), or left out for no roster, got {roster!r}')
 
 
+def people_problem(people=None, maintainers=None) -> str | None:
+    """Why the `people` map (GitHub login -> initials, for km dashboard) or the `maintainers` list
+    (initials) is unusable, or None (also when unset). Defaults: the brain's schema."""
+    people = SCHEMA.get("people") if people is None else people
+    maintainers = SCHEMA.get("maintainers") if maintainers is None else maintainers
+    ok = lambda v: isinstance(v, str) and v and v == v.strip()
+    if people is not None and not (isinstance(people, dict) and all(ok(k) and ok(v) for k, v in people.items())):
+        return f"people must map GitHub logins to initials (strings, quote one YAML reads otherwise), got {people!r}"
+    if maintainers is not None and not (isinstance(maintainers, list) and all(ok(m) for m in maintainers)):
+        return f"maintainers must be a list of initials, got {maintainers!r}"
+    return None
+
+
 def off_roster(fm: dict) -> list[str]:
     """The owners of a doc that are not on the roster: none when no roster is set or the doc has no owner."""
     roster = SCHEMA.get("owners")

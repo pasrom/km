@@ -143,6 +143,10 @@ review_by_default:
 # list) is not on it; a doc without an owner is left to status_rules (`review_requires: [owner]`).
 # Unset: no check. A value that is not a non-empty list of strings stops km validate and km promote.
 
+# The people map (optional, schema.local.yaml only), for km dashboard: `people: {some-login: AB}` maps
+# a GitHub login to the initials owner and approved_by use; `maintainers: [AB]` names who sees the
+# "Ready to merge" rows (unset: the repository variable KM_MAINTAINERS). A bad value stops km validate.
+
 # Universal defaults — brains EXTEND these in schema.local.yaml (lists are concatenated).
 exempt_files: [CLAUDE.md, README.md, CONVENTIONS.md, SKILL.md]
 skip_prefixes: [brains/]                 # peer brains carry their own conventions
