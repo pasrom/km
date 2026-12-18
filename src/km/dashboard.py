@@ -1221,7 +1221,8 @@ Your turn (author, first match wins, later matches are chips; drafts raise nothi
   conflicts  A9 no check result for the head (reason: no-record, conflict, control-file, unknown)
 Your turn (others): R1 your review is requested  R2 your review comments got an answer
   R3 it changes a page you own  M1 ready to merge (maintainer; the km:ready label applied last by a
-  person other than the author)  M2 the check waits for approval  M3 as M1, but the label was set by
+  person other than the author; one who applied it through an app counts as that person, as GitHub's
+  label event does not name the app, and `km ready` judges that stricter)  M2 the check waits for approval  M3 as M1, but the label was set by
   the author, a bot or an app: `km ready` decides, which reads the levels this page does not
 Waiting on others: W1 a review is requested (overdue after 5 days; counted from the later of the
   request and the last push)  W2 labelled ready, waits for the merge  W3 the check waits for a maintainer
