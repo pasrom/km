@@ -171,6 +171,8 @@ out=$(cd "$T/brain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/drop"
 [ "$code" = 0 ] && grep -q "ABC-2 waits for your answer" "$T/drop/ALI.html" && [ -z "$(git -C "$T/brain" status --porcelain)" ] \
   && ok "the drop folder in the git directory is read on a live run, nothing in the work tree" || { echo "$out"; no "drop folder ($code)"; }
 ! grep -q "tracker" "$T/fake/calls" && ok "a rows file adds no request" || no "rows file requests"
+kmpy -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("maintainers_kind") != "logins")' "$T/saved.json" \
+  && ok "without maintainers: in the schema, a live run saves its maintainers as logins (KM_MAINTAINERS)" || no "maintainers_kind of a live run"
 rm "$T/brain/.git/km-dashboard-rows/tracker.json"
 out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$T/saved.json" --out "$T/drop2" 2>&1); code=$?
 [ "$code" = 0 ] && grep -q "ABC-2 waits for your answer" "$T/drop2/ALI.html" && cmp -s "$T/drop/ALI.html" "$T/drop2/ALI.html" \

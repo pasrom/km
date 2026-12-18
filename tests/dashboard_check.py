@@ -143,7 +143,7 @@ check(r["todo"].endswith("--by BOB`, commit it on its own, push.") and "(@mallor
       "a mapped and an unmapped approval: --by the mapped initials, the other named as @login")
 owned = mutate(107, lambda p, s, n: (s["docs"][n].append({"path": "plant/page-1.md", **s["docs"][n][0], "path": "plant/page-1.md", "owners": ["BOB"]})))
 check("km approve plant/page-1.md --by BOB" in row("ALI", 107, owned)["todo"], "A7 picks the open page the approver owns")
-nomap = lambda s, n: d.build(s, "alice", {}, [])["turn"]
+nomap = lambda s, n: d.build(s, "alice", {}, [], own_pages=False)["turn"]
 r = next(x for x in nomap(SNAP, 127) if x["number"] == 127)
 check("--by" not in r["todo"] and r["line"].startswith("@mallory approved, not in"), "no people map: an outsider (NONE) is not counted")
 r = next(x for x in nomap(member, 127) if x["number"] == 127)
@@ -228,6 +228,119 @@ many = mutate(116, lambda p, s, n: (ci("FAILURE")(p, s, n), p.update(body="A cha
 r = row("ALI", 116, many)
 check(r["id"] == "A2" and r["also"] == ["1 review comment is open", "New comment from CAR since your last push", "Not prepared for the merge"],
       f"at most three later matches become chips ({r['also']})")
+
+# --- a login the people map lacks is named @login, never as bare letters -------------------------------
+def line_of(viewer, n, snap=None, people=None, own=True):
+    s = snap or SNAP
+    p = d.build(s, viewer, PEOPLE if people is None else people, s["maintainers"], own_pages=own)
+    return next(((r["line"], r["author"]) for g in ("turn", "wait") for r in p[g] if r["number"] == n), None)
+
+
+def changes_by(login):
+    def fn(p, s, n):
+        p["reviewThreads"]["nodes"] = []
+        p["latestReviews"]["nodes"] = [{"author": {"__typename": "User", "login": login}, "authorAssociation": "MEMBER",
+                                        "state": "CHANGES_REQUESTED", "submittedAt": "2031-03-05T10:00:00Z"}]
+    return fn
+
+
+AB = {**PEOPLE, "abby": "AB"}
+check(line_of("ALI", 103, mutate(103, changes_by("AB")), AB)[0] == "@AB requested changes",
+      "A3: an unmapped login that looks like initials is named @AB")
+check(line_of("ALI", 103, mutate(103, changes_by("abby")), AB)[0] == "AB requested changes", "A3: a mapped login keeps its initials")
+check(line_of("ALI", 104)[0] == "New comment from BOB since your last push", "A4: a mapped commenter is named by initials")
+NO_MAP: dict = {}
+check(line_of("alice", 104, people=NO_MAP, own=False)[0] == "New comment from @bob since your last push", "A4: no people map, the commenter is @bob")
+check(line_of("alice", 123, people=NO_MAP, own=False)[0] == "@bob answered your review request since your last push",
+      "A4 (answered): no people map, @bob")
+check(line_of("alice", 108, people=NO_MAP, own=False)[0] == "Waits for @bob since 2 days", "W1: no people map, @bob")
+check(line_of("bob", 108, people=NO_MAP, own=False) == ("@alice asks for your review (2 days)", "@alice"),
+      "R1 and the row's author: no people map, @alice")
+check(line_of("bob", 103, people=NO_MAP, own=False)[0] == "You commented; waits for @alice", "W4: no people map, @alice")
+check(line_of("bob", 123, people=NO_MAP, own=False)[0] == "You answered; waits for @alice", "W5: no people map, @alice")
+h = d.render(d.build(SNAP, "bob", NO_MAP, [], own_pages=False), "brain")
+check("by @alice" in h and "by alice" not in h, "the page names an unmapped author @alice")
+lt = mutate(103, changes_by("a<b"))
+check("@a&lt;b requested changes" in d.render(d.build(lt, "ALI", PEOPLE, []), "brain"), "an @login is escaped on the page")
+
+# an unmapped login with the same letters as someone's initials is another person, in every rule
+def author_is(login):
+    return lambda p, s, n: p["author"].update(login=login)
+
+
+def comment_by(*logins):
+    def fn(p, s, n):
+        p["comments"]["nodes"] += [{"author": {"__typename": "User", "login": lg}, "createdAt": f"2031-03-05T1{i + 1}:00:00Z",
+                                    "url": f"https://github.com/o/brain/pull/{n}#issuecomment-{lg}"} for i, lg in enumerate(logins)]
+    return fn
+
+
+out_dav = mutate(104, author_is("DAV"))
+r = row("DAV", 104, out_dav)
+check(r is None or not r["yours"], f"a PR by the outsider DAV is not dave's own ({r})")
+f = d.facts(next(p for p in out_dav["prs"] if p["number"] == 104), out_dav, d.People(PEOPLE))
+check(f["author"] == "@DAV", f"the outsider DAV is compared and named as @DAV ({f['author']})")
+own_only = d.build(out_dav, "DAV", {"dave": "DAV"}, [], roster=False)
+check(not any(x["number"] == 104 and x["yours"] for g in ("turn", "wait") for x in own_only[g]),
+      "only the viewer's own initials (no roster): the outsider DAV's PR is still not dave's")
+dav_changes = mutate(103, lambda p, s, n: (author_is("DAV")(p, s, n), changes_by("dave")(p, s, n)))
+f = d.facts(next(p for p in dav_changes["prs"] if p["number"] == 103), dav_changes, d.People(PEOPLE))
+check(f["changes_requested"] == ["DAV"], f"dave's changes requested on the outsider DAV's PR count ({f['changes_requested']})")
+check(line_of("DAV", 103, dav_changes, own=False) == ("DAV requested changes", "@DAV"),
+      "the outsider DAV's own row (by login) is A3 'DAV requested changes'")
+r = row("DAV", 103, dav_changes)
+check(r is None or not r["yours"], "... and it is not on dave's page as his own")
+line = lambda n, snap: (line_of("ALI", n, snap) or (None,))[0]     # None: the row is gone
+ali_too = mutate(104, comment_by("ALI"))
+check(line(104, ali_too) == "New comment from @ALI, BOB since your last push",
+      "an outsider comment by ALI is not alice's activity: A4 stays and names @ALI")
+one, two = mutate(104, comment_by("carol", "CAR")), mutate(104, comment_by("CAR", "carol"))
+check(line(104, one) == line(104, two) == "New comment from @CAR, BOB, CAR since your last push",
+      f"carol and the outsider CAR are two people, named the same in either order ({line(104, one)})")
+check(line(104, mutate(104, comment_by("Carol"))) == "New comment from BOB, CAR since your last push",
+      "a mapped login in another case is still its person, named by the initials")
+team = mutate(108, lambda p, s, n: p["reviewRequests"]["nodes"].append({"requestedReviewer": {"__typename": "Team", "slug": "docs"}}))
+check(line_of("ALI", 108, team)[0].startswith("Waits for BOB, team:docs"), f"W1 names a team request as team:slug ({line_of('ALI', 108, team)[0]})")
+erin = mutate(104, author_is("erin"))
+check(next(x for x in d.build(erin, "erin", PEOPLE, [], own_pages=False)["turn"] if x["number"] == 104)["yours"],
+      "with a people map, a viewer it lacks (by login) still has their own PR")
+erin_draft = mutate(113, author_is("erin"))
+check([x["number"] for x in d.build(erin_draft, "erin", PEOPLE, [], own_pages=False)["drafts"]] == [113],
+      "with a people map, a viewer it lacks (by login) still has their own draft")
+check([x["number"] for x in d.build(SNAP, "bob", NO_MAP, [], own_pages=False)["drafts"]] == [113],
+      "no people map: the viewer (by login) has their own draft")
+for v in ("Bob", "BOB"):
+    p, q = d.build(SNAP, v, NO_MAP, [], own_pages=False), d.build(SNAP, "bob", NO_MAP, [], own_pages=False)
+    check((p["turn"], p["wait"], p["drafts"]) == (q["turn"], q["wait"], q["drafts"]) and q["turn"] and q["drafts"],
+          f"no people map: the viewer's login in another case ({v}) gets the same rows and draft")
+check(next(x for x in d.build(erin, "ERIN", PEOPLE, [], own_pages=False)["turn"] if x["number"] == 104)["yours"],
+      "with a people map, a viewer it lacks, by login in another case, still has their own PR")
+check([x["number"] for x in d.build(erin_draft, "Erin", PEOPLE, [], own_pages=False)["drafts"]] == [113],
+      "with a people map, a viewer it lacks, by login in another case, still has their own draft")
+one, two = mutate(104, comment_by("Eve", "eve")), mutate(104, comment_by("eve", "Eve"))
+check(line(104, one) == "New comment from @Eve, BOB since your last push" and line(104, two) == "New comment from @eve, BOB since your last push",
+      f"one login in two cases is one person, named as first seen ({line(104, one)} / {line(104, two)})")
+# no people map: a login is still @login, never the initials of a page's owner
+bob_login = d.build(SNAP, "BOB", NO_MAP, [], own_pages=False)
+check(not any(x["id"] == "R3" for x in bob_login["turn"]), "no people map: the login BOB does not own BOB's pages (no R3)")
+check(rid("BOB", 114) == "R3", "... while the initials BOB do")
+
+# maintainers: `maintainers:` (initials) only for a viewer with initials, KM_MAINTAINERS (logins) only for logins
+def m_rows(viewer, people, maintainers, own=True, logins=False):
+    p = d.build(SNAP, viewer, people, maintainers, own_pages=own, maintainer_logins=logins)
+    return sorted(x["id"] for g in ("turn", "wait") for x in p[g] if x["id"].startswith("M"))
+
+
+M_ALL = m_rows("DAV", PEOPLE, ["DAV"])
+check(M_ALL and m_rows("DAV", PEOPLE, ["DAV"], own=False) == [], "maintainers: [DAV]: an outsider whose login is DAV is no maintainer")
+check(m_rows("DAV", NO_MAP, ["DAV"], own=False) == [], "... nor without a people map")
+XY = {**PEOPLE, "ab": "XY", "abby": "AB"}
+check(m_rows("AB", XY, ["AB"]) == M_ALL and m_rows("XY", XY, ["AB"]) == [],
+      "maintainers: [AB] are the initials AB, not the person whose login is ab")
+check(m_rows("AB", {**PEOPLE, "abby": "AB"}, ["AB"], logins=True) == [] and m_rows("ab", PEOPLE, ["AB"], own=False, logins=True) == M_ALL,
+      "KM_MAINTAINERS AB is the login ab in any case, not the person with initials AB")
+check(m_rows("DAV", PEOPLE, ["Dave"], logins=True) == M_ALL and m_rows("dave", NO_MAP, ["DAVE"], own=False, logins=True) == M_ALL,
+      "KM_MAINTAINERS: a mapped login is its person; without a map the signed-in login, in any case")
 
 # --- the order of the rows -------------------------------------------------------------------------
 def aged(ages: dict) -> dict:
@@ -564,18 +677,18 @@ import contextlib  # noqa: E402
 import io  # noqa: E402
 
 
-def cli(snap) -> tuple[int, str]:
-    """km dashboard --snapshot on SNAP: the exit code and what it printed to stderr."""
+def cli(snap, args=("--as", "ALI")) -> tuple[int, str, str]:
+    """km dashboard --snapshot on SNAP with ARGS: the exit code, stdout and stderr."""
     f = Path(tempfile.mkdtemp()) / "snap.json"
     f.write_text(json.dumps(snap), encoding="utf-8")
-    err, argv = io.StringIO(), sys.argv
-    sys.argv = ["km dashboard", "--as", "ALI", "--snapshot", str(f), "--json"]
+    out, err, argv = io.StringIO(), io.StringIO(), sys.argv
+    sys.argv = ["km dashboard", *args, "--snapshot", str(f), "--json"]
     try:
-        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
             code = d.main()
     finally:
         sys.argv = argv
-    return code, err.getvalue()
+    return code, out.getvalue(), err.getvalue()
 
 
 def at(path):     # set the node at PATH (keys and indexes from the snapshot's top) to a value
@@ -599,16 +712,17 @@ SHAPES = [(("files", "101"), [1, "x", [1], [{"filename": 1}], [{"filename": "a",
           (("sources",), [[1], ["x"], [None]], "sources is not a list of objects"),
           (("pages",), [[1], ["x"]], "pages is not a list of objects"),
           (("default_oid",), [5, [], {}], "default_oid or local_commit is not a string"),
-          (("local_commit",), [5, True], "default_oid or local_commit is not a string")]
+          (("local_commit",), [5, True], "default_oid or local_commit is not a string"),
+          (("maintainers_kind",), ["both", "", "Logins"], "maintainers_kind is neither initials nor logins")]
 for path, values, why in SHAPES:
     for v in values:
         s = copy.deepcopy(SNAP)
         at(path)(s, v)
-        code, err = cli(s)
+        code, _, err = cli(s)
         check(code == 2 and err.count("\n") == 1 and f"({why})" in err, f"{'.'.join(map(str, path))} = {json.dumps(v)}: exit 2, {why} ({code}: {err.strip()})")
 s = copy.deepcopy(SNAP)
 s["files"] = {"1\nfake: line two \x1b[31mred" + "x" * 500: 7}
-code, err = cli(s)
+code, _, err = cli(s)
 check(code == 2 and err.count("\n") == 1 and "\x1b" not in err and "\\n" in err and "\\x1b" in err and len(err) < 400,
       f"the reason escapes control characters in the snapshot's text and is cut: one line ({len(err)} characters)")
 
@@ -629,6 +743,28 @@ for v, own in (("ALI", True), ("BOB", True), ("DAV", True), ("alice", False)):
     check(d.build(nulls, v, PEOPLE if own else {}, ["DAV"], own_pages=own) == d.build(SNAP, v, PEOPLE if own else {}, ["DAV"], own_pages=own),
           f"null entries in nodes lists: the same page as without them ({v})")
 check(cli(nulls)[0] == 0, "a snapshot with null entries in nodes lists renders, exit 0")
+
+# the viewer's own map entry may hold initials with the letters of the login: still mapped, the pages are theirs
+d_map, d.people_map = d.people_map, lambda: {"alice": "alice"}
+try:
+    code, out, err = cli(SNAP, ())
+finally:
+    d.people_map = d_map
+check(code == 0 and json.loads(out)["own_pages"] and json.loads(out)["viewer"] == "alice",
+      f"a map entry alice: alice counts as mapped: the pages are checked ({code} {err.strip()})")
+def m_cli(**changes):     # the M rows of DAV's page from the command, with the people map of the fixture
+    d_map, d.people_map = d.people_map, lambda: PEOPLE
+    try:
+        code, out, err = cli({**SNAP, **changes}, ("--as", "DAV"))
+    finally:
+        d.people_map = d_map
+    return sorted(x["id"] for g in ("turn", "wait") for x in json.loads(out)[g] if x["id"].startswith("M")) if code == 0 else err
+
+
+check(m_cli(maintainers=["dave"], maintainers_kind="logins") == M_ALL and m_cli(maintainers=["dave"], maintainers_kind="initials") == []
+      and m_cli(maintainers=["DAV"], maintainers_kind="initials") == M_ALL,
+      "the command reads the snapshot's maintainers as the kind it saved: logins or initials")
+check(m_cli(maintainers=["dave"]) == M_ALL, "a snapshot without the kind, no maintainers: in the schema: logins, as a live run reads them")
 
 # --- the people map -------------------------------------------------------------------------------
 check(people_problem({}, None) is None and people_problem({"alice": "ALI"}, ["ALI"]) is None, "a people map and maintainers list pass")
