@@ -1110,7 +1110,7 @@ def main() -> int:
         ap.error("--all needs the people map (people: in schema.local.yaml)")
     # where CI is set, a job may run on what a pull request brought: no rows files are read there
     in_ci = bool(os.environ.get("CI"))
-    extra = [] if in_ci else [rows_src.load(Path(f)) for f in a.rows]
+    extra = (rows_src.load(Path(f)) for f in a.rows)     # read only where a path below uses it: never under CI
     if a.snapshot:
         try:
             snap = json.loads(Path(a.snapshot).read_text(encoding="utf-8"))
@@ -1118,7 +1118,7 @@ def main() -> int:
             return bad_snapshot(a.snapshot, "not a readable JSON file")
         if why := snapshot_problem(snap):
             return bad_snapshot(a.snapshot, why)
-        snap["sources"] = list(snap.get("sources") or []) + extra
+        snap["sources"] = [] if in_ci else [*(snap.get("sources") or []), *extra]
     else:
         up = find_upstream(root, offline=True)
         repo = a.repo or ("/".join(r) if up and (r := github_repo(up.url)) else None)
@@ -1137,11 +1137,11 @@ def main() -> int:
             return GITHUB_UNREAD
         snap["viewer_login"] = me
         snap["requests"] += 1 if me else 0
-        snap["sources"] = [] if in_ci else rows_src.drop_folder(git_path(root, ROWS_DIR)) + extra
+        snap["sources"] = [] if in_ci else [*rows_src.drop_folder(git_path(root, ROWS_DIR)), *extra]
         if a.save:
             Path(a.save).write_text(json.dumps(snap, indent=1, sort_keys=True, default=str), encoding="utf-8")
     if in_ci:
-        snap = {**snap, "sources": [], "notes": list(snap.get("notes") or []) + ["rows files from other tools are not read where CI is set"]}
+        snap = {**snap, "notes": list(snap["notes"]) + ["rows files from other tools are not read where CI is set"]}
     maintainers = snap.get("maintainers") or []
     if a.all:
         viewers = [(v, True) for v in sorted(set(people.values()))]
