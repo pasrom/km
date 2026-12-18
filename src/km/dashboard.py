@@ -33,6 +33,12 @@ people map lacks, a snapshot that cannot be read), 3 when GitHub could not be re
 `gh`, or the open pull requests (no page is written then).
 `--json` prints the rows instead. `--snapshot FILE` renders from a saved snapshot (`--save FILE`
 writes one) without any request.
+
+Rows from other tools (km.dashboard_rows): the `*.json` files in km-dashboard-rows/ in the git directory
+(on a live run) and each `--rows FILE`, kept in the snapshot; none where the CI environment variable is
+set (a note says so). km reads them and runs nothing; each source
+is its own section. Ticket links: `ticket_url` and `ticket_prefixes` in schema.local.yaml turn a key in
+a pull request title or a page's `ticket:` field into a link, with no request to the tracker.
 """
 from __future__ import annotations
 
@@ -49,8 +55,9 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, is_ai_approver, is_article, owners_of, people_problem,
-                       read, review_due, split_frontmatter, tracked_md)
+from km import dashboard_rows as rows_src
+from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, is_ai_approver, is_article, owners_of,
+                       people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md)
 from km.paths import git, git_path
 from km.ready import GHOST, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
 from km.remotes import find_upstream, github_repo, gh_run
@@ -72,6 +79,7 @@ READY = "km:ready"
 FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE"}
 NOT_CHECKED = "not checked"
 GITHUB_UNREAD = 3        # the exit code when GitHub could not be read; 2 is argparse's, for usage errors
+ROWS_DIR = "km-dashboard-rows"   # the drop folder for rows files, in the git directory (never tracked)
 
 QUERY = """
 query($owner:String!,$name:String!,$page:Int!,$cursor:String){
@@ -300,8 +308,30 @@ def local_pages() -> list[dict]:
         due = review_due(fm)
         out.append({"path": rel, "status": fm.get("status"), "owners": owners_of(fm), "signoff": approval_level(fm),
                     "review_by": due.isoformat() if due else None,
-                    "title": str(fm.get("title") or "")})
+                    "title": str(fm.get("title") or ""), "ticket": ticket_text(fm.get("ticket"))})
     return out
+
+
+def ticket_text(v) -> str:
+    """The `ticket:` field as text (a list joined), for the keys in it."""
+    return " ".join(map(str, v)) if isinstance(v, list) else str(v) if isinstance(v, (str, int)) else ""
+
+
+class Tickets:
+    """Links to the tracker for the keys (PREFIX-123) in a text, from ticket_url and ticket_prefixes;
+    nothing is fetched."""
+
+    def __init__(self, url: str | None, prefixes: list | None):
+        ok = url and prefixes and not ticket_problem(url, prefixes)
+        self.url = url if ok else None
+        self.pattern = re.compile(r"(?<![A-Za-z0-9-])((?:" + "|".join(map(re.escape, prefixes)) + r")-[0-9]{1,9})(?![A-Za-z0-9])") \
+            if ok else None
+
+    def __call__(self, text: str) -> list[dict]:
+        if not self.pattern:
+            return []
+        keys = list(dict.fromkeys(self.pattern.findall(text or "")))[:3]
+        return [{"key": k, "url": self.url.replace("{key}", k)} for k in keys]
 
 
 # --- facts --------------------------------------------------------------------------------------------
@@ -672,7 +702,7 @@ def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
         notes.append("conflict kind not checked")
     if READY in f["labels"] and not f["ready_counts"]:
         notes.append("km:ready not set by another person: `km ready` decides")
-    return {"group": group, "id": first["id"], "number": f["number"], "title": f["title"], "author": f["author"],
+    return {"origin": "km", "group": group, "id": first["id"], "number": f["number"], "title": f["title"], "author": f["author"],
             "yours": f["author"] == v, "line": first["line"], "todo": first["todo"], "link": first["link"],
             "age_days": days(now, f["created"]), "also": [x["line"] for x in m[1:4]], "notes": notes}
 
@@ -686,7 +716,7 @@ def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str)
             continue
         due = dt.date.fromisoformat(p["review_by"]) if p.get("review_by") else None
         link = f"https://github.com/{repo}/blob/{urllib.parse.quote(branch)}/{urllib.parse.quote(p['path'])}"
-        base = {"group": "pages", "path": p["path"], "title": p.get("title", ""), "link": link}
+        base = {"origin": "km", "group": "pages", "path": p["path"], "title": p.get("title", ""), "link": link, "ticket": p.get("ticket") or ""}
         if p.get("status") == SERVED_STATUS and due and due < today:
             rows.append({**base, "id": "D1", "line": f"Review overdue since {due.isoformat()}",
                          "todo": "Read the page. Still true: ask Claude to re-review and sign it off. Not true: update it in a PR.",
@@ -716,15 +746,19 @@ def run_day(snap: dict, now: dt.datetime) -> dt.date:
 
 
 def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pages: bool = True,
-          roster: bool | None = None) -> dict:
+          known: set[str] | None = None, tickets: Tickets | None = None, roster: bool | None = None) -> dict:
     """The rows of one viewer's page, from a snapshot. OWN_PAGES: whether the viewer's initials are known
-    (else "Your pages" is not checked). ROSTER: whether schema.local.yaml has a people map (see People;
-    default: whether PEOPLE is not empty)."""
+    (else "Your pages" is not checked). KNOWN: the people map's initials, to count source rows for
+    nobody it knows (None: not counted). TICKETS: the ticket links, if the schema sets them. ROSTER:
+    whether schema.local.yaml has a people map (see People; default: whether PEOPLE is not empty)."""
     who = People(people, roster)
+    tickets = tickets or Tickets(None, None)
     now = t(snap["now"])
     facts_all = [facts(p, snap, who) for p in snap["prs"] if isinstance(p, dict) and type(p.get("number")) is int]
     is_maint = viewer in {who(m) for m in maintainers}
     rows = [r for f in facts_all if (r := pr_rows(f, viewer, is_maint, now))]
+    for r in rows:
+        r["tickets"] = tickets(r["title"])
     order = {"M1": 0, "M2": 0, "M3": 0, "R1": 1, "R2": 1}
     turn = sorted((r for r in rows if r["group"] == "turn"),
                   key=lambda r: (order.get(r["id"], 2), -(r["age_days"] or 0), r["number"]))
@@ -733,9 +767,19 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
     for f in facts_all:
         if f["draft"] and f["author"] == viewer:
             chips = (["conflict"] if f["conflict"] else []) + (["check failed"] if f["ci"] == "fail" else [])
-            drafts.append({"number": f["number"], "title": f["title"], "link": f["url"],
+            drafts.append({"origin": "km", "number": f["number"], "title": f["title"], "link": f["url"],
                            "age_days": days(now, f["created"]), "also": chips})
     pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"]) if own_pages else []
+    for r in pages:
+        r["tickets"] = tickets(r.pop("ticket", ""))
+    taken, parsed = set(), []
+    for entry in snap.get("sources") or []:
+        src = rows_src.parse(entry, now, taken)
+        if src["state"] != rows_src.NOT_CHECKED:
+            taken.add(src["source"])
+        parsed.append(src)
+    parsed.sort(key=lambda x: (x["source"], x["file"]))
+    sources = rows_src.for_viewer(parsed, viewer, who, known, now, {p["number"] for p in snap["prs"] if isinstance(p.get("number"), int)})
     notes = list(snap["notes"])
     if own_pages and snap.get("default_oid") and snap.get("local_commit") != snap["default_oid"]:
         notes.append(f"\"Your pages\" reads this copy at {str(snap.get('local_commit'))[:8]}, not the default branch on GitHub "
@@ -744,7 +788,7 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
         notes.append(f"GitHub had not yet computed whether {plural(unknown, 'pull request')} conflict "
                      "(it does so after the default branch moves): run again in a minute")
     return {"viewer": viewer, "own_pages": own_pages, "repo": snap["repo"], "now": snap["now"], "requests": snap["requests"],
-            "notes": notes, "turn": turn, "wait": wait, "pages": pages, "drafts": drafts}
+            "notes": notes, "turn": turn, "wait": wait, "pages": pages, "drafts": drafts, "sources": sources}
 
 
 # --- the page -----------------------------------------------------------------------------------------
@@ -764,11 +808,13 @@ header h1{font-size:22px;margin:8px 0 4px}header p{margin:0;color:var(--muted);f
 .c-turn{background:var(--turn-bg);color:var(--turn)}.c-wait{background:var(--wait-bg);color:var(--wait)}
 .c-page{background:var(--page-bg);color:var(--page)}
 h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:28px 0 8px}
-.row{display:block;background:var(--card);border:1px solid var(--line);border-left-width:5px;border-radius:10px;
-padding:12px 14px;margin:8px 0;color:inherit;text-decoration:none}
+.row{position:relative;display:block;background:var(--card);border:1px solid var(--line);border-left-width:5px;border-radius:10px;
+padding:12px 14px;margin:8px 0;color:inherit}
 .row:hover{border-color:var(--muted)}
-.turn{border-left-color:var(--turn)}.wait{border-left-color:var(--wait)}.page{border-left-color:var(--page)}
-.what{font-weight:650}.num{color:var(--muted);font-weight:500;margin-right:6px}
+.turn{border-left-color:var(--turn)}.wait{border-left-color:var(--wait)}.page{border-left-color:var(--page)}.info{border-left-color:var(--muted)}
+.what{font-weight:650;color:inherit;text-decoration:none}.what::after{content:"";position:absolute;inset:0}
+a.chip{position:relative;z-index:1;color:var(--page)}
+.num{color:var(--muted);font-weight:500;margin-right:6px}
 .meta{color:var(--muted);font-size:14px;margin-top:2px}
 .do{margin-top:8px}.do::before{content:"\\2192\\00a0";color:var(--muted)}
 code{background:var(--chip);border-radius:4px;padding:1px 5px;font-size:14px}
@@ -797,19 +843,56 @@ def href(link: str) -> str:
     return esc(link) if re.match(r"https://", link or "") else "#"
 
 
-def row_html(r: dict, cls: str) -> str:
+def row_html(r: dict, cls: str, meta: str | None = None, todo_html: str | None = None) -> str:
+    """A row: the line links to its target (the whole card is clickable); ticket links are chips."""
     num = f'<span class="num">#{esc(r["number"])}</span>' if "number" in r else ""
-    if "number" in r:
+    if meta is None and "number" in r:
         meta = r["title"] + (", yours" if r.get("yours") else f", by {r['author']}") + \
             (f", {plural(r['age_days'], 'day')} old" if r.get("age_days") is not None else "")
-    else:
+    elif meta is None:
         meta = r["path"]
-    chips = [f"also: {c}" for c in r.get("also", [])] + [f"{c}" for c in r.get("notes", [])]
-    return (f'<a class="row {cls}" href="{href(r["link"])}"><div class="what">{num}{esc(r["line"])}</div>'
-            f'<div class="meta">{esc(meta)}</div>'
-            + (f'<div class="do">{text(r["todo"])}</div>' if r.get("todo") else "")
-            + (f'<div class="chips">{"".join(f"<span class=chip>{esc(c)}</span>" for c in chips)}</div>' if chips else "")
-            + "</a>")
+    if todo_html is None:
+        todo_html = text(r["todo"]) if r.get("todo") else ""
+    chips = "".join(f'<a class="chip" href="{href(x["url"])}">{esc(x["key"])}</a>' for x in r.get("tickets") or [])
+    chips += "".join(f"<span class=chip>{esc(c)}</span>" for c in [f"also: {c}" for c in r.get("also", [])] + list(r.get("notes", [])))
+    line = f'<a class="what" href="{href(r["link"])}">{num}{esc(r["line"])}</a>' if r.get("link") else \
+        f'<span class="what">{num}{esc(r["line"])}</span>'
+    return (f'<div class="row {cls}"><div>{line}</div><div class="meta">{esc(meta)}</div>'
+            + (f'<div class="do">{todo_html}</div>' if todo_html else "")
+            + (f'<div class="chips">{chips}</div>' if chips else "")
+            + "</div>")
+
+
+GROUP_NAMES = {"turn": ("turn", "your turn"), "waiting": ("wait", "waiting"), "info": ("info", "for information")}
+
+
+def source_html(src: dict, now: str) -> str:
+    """One source's section: its rows (escaped, no code spans: the text is the source's, not km's), and
+    its state. A source never shows as empty when it was not read."""
+    name = src["source"]
+    head = f'<h2 id="source-{esc(name)}">From {esc(name)}</h2>'
+    state = []
+    if src["state"] == rows_src.NOT_CHECKED:
+        return head + f'<p class="empty">Not checked: {esc(src["reason"])} ({esc(src["file"])}).</p>'
+    if src["state"] == "incomplete":
+        state.append("incomplete: the source says its data is incomplete")
+    if src["stale"]:
+        state.append(f"stale: data from {stamp(src['generated_at'])}")
+    if src["unknown"]:
+        state.append(f"{plural(src['unknown'], 'row')} for a person the people map does not know")
+    if src["duplicates"]:
+        state.append(f"{plural(src['duplicates'], 'repeated row')} left out")
+    chips = "".join(f"<span class=chip>{esc(c)}</span>" for c in state)
+    body = ""
+    for r in src["rows"]:
+        cls, label = GROUP_NAMES[r["group"]]
+        meta = f"{label}, {plural(r['age_days'], 'day')}" + (f", about #{r['pr']}" if r.get("pr") and r.get("pr_open") else "")
+        notes = ["link dropped: not https"] if r["link_dropped"] else []
+        body += row_html({"line": r["line"], "link": r["link"], "notes": notes}, cls, meta, esc(r["todo"]) if r["todo"] else "")
+    body = body or '<p class="empty">Nothing for you.</p>'
+    return (head + f'<p class="meta">Rows from a file another tool wrote (data as of {esc(stamp(src["generated_at"]))}); '
+            "km checks their form, not their content.</p>"
+            + (f'<div class="chips">{chips}</div>' if chips else "") + body)
 
 
 def section(title: str, anchor: str, rows: list, cls: str) -> str:
@@ -842,9 +925,14 @@ def render(page: dict, brain: str) -> str:
             f"<p>Data as of {esc(stamp(page['now']))}, {esc(page['requests'])} requests. Refresh: <code>km dashboard --open</code></p></header>"
             f'<div class="counts">{counts}</div>'
             + section("Your turn", "turn", page["turn"], "turn") + section("Waiting on others", "wait", page["wait"], "wait")
-            + pages + drafts
-            + f"<footer>{notes}<p>Every line is the result of a fixed rule over GitHub and frontmatter data. Nothing here is "
-              "judged by an AI, and nothing here says whether a page is correct. Rules: <code>km dashboard --help</code>.</p>"
+            + pages + "".join(source_html(x, page["now"]) for x in page.get("sources") or []) + drafts
+            + f"<footer>{notes}<p>Every line "
+            + ("outside the \"From\" sections " if page.get("sources") else "")
+            + "is the result of a fixed rule over GitHub and frontmatter data"
+            + ("; the rows of a \"From\" section come from files another tool wrote, which km reads and runs nothing for"
+               if page.get("sources") else "")
+            + ". Nothing here is judged by an AI, and nothing here says whether a page is correct. "
+              "Rules: <code>km dashboard --help</code>.</p>"
               "</footer></main></body></html>\n")
 
 
@@ -894,8 +982,10 @@ def main() -> int:
     ap.add_argument("--repo", metavar="OWNER/NAME", help="the brain's GitHub repository (default: its upstream)")
     ap.add_argument("--snapshot", metavar="FILE", help="render from a saved snapshot, without requests")
     ap.add_argument("--save", metavar="FILE", help="also save the snapshot of this run")
+    ap.add_argument("--rows", metavar="FILE", action="append", default=[],
+                    help=f"rows another tool wrote (repeatable), besides the files in {ROWS_DIR}/ in the git directory")
     a = ap.parse_args()
-    if why := SCHEMA_BROKEN or people_problem():
+    if why := SCHEMA_BROKEN or people_problem() or ticket_problem():
         print(f"km dashboard: {why.splitlines()[0]}", file=sys.stderr)
         return 1
     root, people = ROOT, people_map()
@@ -904,6 +994,9 @@ def main() -> int:
     initials = a.as_ or git("config", "--get", "km.initials", cwd=root).stdout.strip()
     if a.all and not people:
         ap.error("--all needs the people map (people: in schema.local.yaml)")
+    # where CI is set, a job may run on what a pull request brought: no rows files are read there
+    in_ci = bool(os.environ.get("CI"))
+    extra = [] if in_ci else [rows_src.load(Path(f)) for f in a.rows]
     if a.snapshot:
         try:
             snap = json.loads(Path(a.snapshot).read_text(encoding="utf-8"))
@@ -911,6 +1004,7 @@ def main() -> int:
             snap = None
         if not isinstance(snap, dict) or not all(k in snap for k in ("repo", "now", "default_branch", "prs", "files", "docs", "runs", "overlap", "notes", "requests")):
             ap.error(f"--snapshot {a.snapshot}: not a snapshot km dashboard --save wrote")
+        snap["sources"] = list(snap.get("sources") or []) + extra
     else:
         up = find_upstream(root, offline=True)
         repo = a.repo or ("/".join(r) if up and (r := github_repo(up.url)) else None)
@@ -929,8 +1023,11 @@ def main() -> int:
             return GITHUB_UNREAD
         snap["viewer_login"] = me
         snap["requests"] += 1 if me else 0
+        snap["sources"] = [] if in_ci else rows_src.drop_folder(git_path(root, ROWS_DIR)) + extra
         if a.save:
             Path(a.save).write_text(json.dumps(snap, indent=1, sort_keys=True, default=str), encoding="utf-8")
+    if in_ci:
+        snap = {**snap, "sources": [], "notes": list(snap.get("notes") or []) + ["rows files from other tools are not read where CI is set"]}
     maintainers = snap.get("maintainers") or []
     if a.all:
         viewers = [(v, True) for v in sorted(set(people.values()))]
@@ -947,7 +1044,9 @@ def main() -> int:
             viewers = [(initials, True)]
         else:
             viewers = [(me, False)]
-    pages = [build(snap, v, people, maintainers, own, roster=bool(people_map())) for v, own in viewers]
+    known = set(people_map().values()) or None
+    tickets = Tickets(SCHEMA.get("ticket_url"), SCHEMA.get("ticket_prefixes"))
+    pages = [build(snap, v, people, maintainers, own, known, tickets, roster=bool(people_map())) for v, own in viewers]
     if a.json:
         print(json.dumps(pages if a.all else pages[0], indent=1, sort_keys=True))
         return 0
@@ -995,6 +1094,9 @@ Waiting on others: W1 a review is requested (overdue after 5 days; counted from 
 Your pages (owner), against the local date of the run that read the data: D1 review_by passed
   D2 review_by within 30 days  D3 status review  D5 status draft  (D4, a page naming a merged pull
   request as open, is not implemented)
+From <source>: rows from a file another tool wrote (km reads, runs nothing), one section per source,
+  sorted by km (group turn/waiting/info, oldest first, id); not checked, incomplete or stale is shown;
+  `for` as {"login": ...} or {"initials": ...}, a bare string is a login first; none where CI is set
 Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option or
   --as, a snapshot that cannot be read), 3 GitHub could not be read (who is signed in, or the open
   pull requests): no page

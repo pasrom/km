@@ -376,6 +376,171 @@ check(page("BOB", sp)["pages"][0]["link"] == "https://github.com/o/brain/blob/ma
 mailto = mutate(101, lambda p, s, n: p.update(url="javascript:alert(1)"))
 check('href="javascript' not in d.render(page("ALI", mailto), "brain"), "only https links")
 
+# --- rows from other tools (km executes nothing for them) -----------------------------------------
+from km import dashboard_rows as rs  # noqa: E402
+
+ROWS_FILE = Path(__file__).parent / "fixtures" / "dashboard" / "tracker.json"
+GOOD = json.loads(ROWS_FILE.read_text(encoding="utf-8"))
+KNOWN = set(PEOPLE.values())
+
+
+def with_rows(*docs, files=None) -> dict:
+    """A snapshot with these rows files: each named after its source (FILES: other names)."""
+    def name(i, x):
+        return files[i] if files else f"{x['source']}.json" if isinstance(x, dict) and isinstance(x.get("source"), str) else f"r{i}.json"
+    s = copy.deepcopy(SNAP)
+    s["sources"] = [{"file": name(i, x), "text": x if isinstance(x, str) else json.dumps(x), "error": None}
+                    for i, x in enumerate(docs)]
+    return s
+
+
+def src(viewer: str, *docs, known=KNOWN, **kw) -> list[dict]:
+    s = with_rows(*docs, **kw)
+    return d.build(s, viewer, PEOPLE, s["maintainers"], known=known)["sources"]
+
+
+def variant(**changes) -> dict:
+    g = copy.deepcopy(GOOD)
+    for k, v in changes.items():
+        if v is None:
+            g.pop(k, None)
+        else:
+            g[k] = v
+    return g
+
+
+def row_variant(i: int, **changes) -> dict:
+    g = copy.deepcopy(GOOD)
+    g["rows"][i].update(changes)
+    return g
+
+
+b = src("BOB", GOOD)[0]
+check(b["state"] == "ok" and not b["stale"] and b["source"] == "tracker", "a good rows file is read")
+check([(r["group"], r["id"]) for r in b["rows"]] == [("turn", "ABC-4:old"), ("turn", "ABC-1:done"), ("waiting", "ABC-7:waits"), ("info", "ABC-9:note")],
+      f"km orders the rows itself: group, oldest first, id ({[r['id'] for r in b['rows']]})")
+check(b["rows"][1]["age_days"] == 4 and b["rows"][2]["age_days"] == 1, "km computes the age from the snapshot's time")
+check(b["duplicates"] == 1 and b["rows"][1]["line"].startswith("ABC-1 is done"), "a repeated id keeps the first after sorting, and is counted")
+check(b["unknown"] == 1, "a row for a person the people map does not know is counted, not dropped in silence")
+check(src("BOB", GOOD, known=None)[0]["unknown"] == 0, "... and not counted without a people map")
+check(b["rows"][3]["link"] is None and b["rows"][3]["link_dropped"] and b["links_dropped"] == 1, "a link that is not https is dropped and the row marked")
+check(all(r["origin"] == "source:tracker" for r in b["rows"]), "source rows carry their origin")
+check(b["rows"][1]["pr_open"] and not b["rows"][0]["pr_open"], "a pr number among the open pull requests is cross-referenced, another is not")
+check([r["id"] for r in src("ALI", GOOD)[0]["rows"]] == ["ABC-6:y"], "a login and initials both resolve through the people map")
+bob_page = d.build(with_rows(GOOD), "BOB", PEOPLE, ["DAV"], known=KNOWN)
+check(all(r["origin"] == "km" for g in ("turn", "wait", "pages") for r in bob_page[g]) and len(bob_page["turn"]) == len(page("BOB")["turn"]),
+      "source rows never merge into km's own groups")
+h = d.render(bob_page, "brain")
+check("From tracker" in h and "ABC-7 waits for a part" in h and "link dropped: not https" in h and 'href="javascript' not in h,
+      "the page shows a labelled section per source, with the dropped link marked")
+check("<code>km sync</code>" not in h and "&lt;b&gt;now&lt;/b&gt;" in h, "source text is escaped and never turned into code")
+h = d.render(d.build(with_rows(GOOD), "ALI", PEOPLE, ["DAV"], known=KNOWN), "brain")
+check("<script>alert" not in h and "&lt;script&gt;alert(1)" in h, "a source's markup is escaped")
+check("1 row for a person the people map does not know" in h, "the unknown count is on the page")
+check(d.render(bob_page, "brain") == d.render(d.build(with_rows(GOOD), "BOB", PEOPLE, ["DAV"], known=KNOWN), "brain"),
+      "the same rows give the same page")
+
+fails_on = [
+    ("not JSON", "{not json", "not valid JSON"),
+    ("an array nested too deeply", "[" * 100000 + "]" * 100000, "not valid JSON"),
+    ("an object nested too deeply", '{"a":' * 20000 + "1" + "}" * 20000, "not valid JSON"),
+    ("a JSON array", "[]", "not a JSON object"),
+    ("version 2", variant(km_rows=2), "a newer format"),
+    ("no version", variant(km_rows=None), "km_rows is not 1"),
+    ("version as text", variant(km_rows="1"), "km_rows is not 1"),
+    ("a bad source name", variant(source="Tracker!"), "source is not a short name"),
+    ("no generated_at", variant(generated_at=None), "generated_at is not a UTC time"),
+    ("a local time", variant(generated_at="2031-03-14T07:00:00+01:00"), "generated_at is not a UTC time"),
+    ("a future time", variant(generated_at="2031-03-15T07:00:00Z"), "generated_at is in the future"),
+    ("complete missing", variant(complete=None), "complete is not true or false"),
+    ("over 200 rows", variant(rows=[{**GOOD["rows"][0], "id": f"r{i}"} for i in range(201)]), "over 200 rows"),
+    ("a row without id", row_variant(0, id=None), "row 1: id"),
+    ("a bad group", row_variant(1, group="urgent"), "row 2: group"),
+    ("a row without for", row_variant(0, **{"for": ""}), "row 1: for"),
+    ("a long line", row_variant(0, line="x" * 201), "row 1: line or todo over 200"),
+    ("a bad since", row_variant(0, since="yesterday"), "row 1: since"),
+    ("a bad pr", row_variant(0, pr="12"), "row 1: pr"),
+    ("for as an unknown object", row_variant(0, **{"for": {"email": "x"}}), "row 1: for"),
+    ("for as two keys", row_variant(0, **{"for": {"login": "bob", "initials": "BOB"}}), "row 1: for"),
+]
+for what, doc, reason in fails_on:
+    x = src("BOB", doc)[0]
+    check(x["state"] == "not checked" and x["reason"].startswith(reason) and x["rows"] == [], f"{what}: the whole source is not checked ({x['reason']})")
+x = src("BOB", variant(rows=[{**GOOD["rows"][0], "id": f"r{i}"} for i in range(200)]))[0]
+check(x["state"] == "ok" and len(x["rows"]) == 200, "200 rows are within the limit")
+big = json.dumps({**GOOD, "rows": GOOD["rows"] + [{"pad": "x" * (rs.MAX_BYTES)}]})
+check(src("BOB", big)[0]["reason"] == "over 256 KiB", "over 256 KiB: not checked, before the JSON is parsed")
+tmp = Path(tempfile.mkdtemp())
+(tmp / "big.json").write_text(big, encoding="utf-8")
+(tmp / "latin.json").write_bytes(b'{"x": "\xe9"}')
+check(rs.load(tmp / "big.json")["error"] == "over 256 KiB" and rs.load(tmp / "big.json")["text"] is None, "a file over the limit is not even kept")
+check(rs.load(tmp / "latin.json")["error"] == "not UTF-8", "a file that is not UTF-8 is not checked")
+check(rs.load(tmp / "missing.json")["error"] == "the file could not be read", "a missing file is not checked")
+check(rs.drop_folder(tmp / "none") == [] and [e["file"] for e in rs.drop_folder(tmp)] == ["big.json", "latin.json"],
+      "the drop folder: every *.json, sorted; none without the folder")
+stale = src("BOB", variant(generated_at="2031-03-13T07:59:00Z"))[0]
+check(stale["state"] == "ok" and stale["stale"], "a source older than 24 hours is marked stale")
+check(not src("BOB", variant(generated_at="2031-03-13T08:00:00Z"))[0]["stale"], "... and not at 24 hours")
+check("stale: data from 2031-03-13 07:59 UTC" in d.render(d.build(with_rows(variant(generated_at="2031-03-13T07:59:00Z")), "BOB", PEOPLE, [], known=KNOWN), "brain"),
+      "the stale chip names the data's time")
+inc = src("BOB", variant(complete=False))[0]
+check(inc["state"] == "incomplete" and len(inc["rows"]) == 4, "complete false: the rows show, the source is marked incomplete")
+check("incomplete: the source says" in d.render(d.build(with_rows(variant(complete=False)), "BOB", PEOPLE, [], known=KNOWN), "brain"),
+      "... on the page")
+h = d.render(d.build(with_rows("{not json"), "BOB", PEOPLE, [], known=KNOWN), "brain")
+check("Not checked: not valid JSON (r0.json)" in h and "{not json" not in h, "a broken source says not checked with a fixed reason, never its text")
+x = src("BOB", GOOD, files=["other.json"])[0]
+check(x["state"] == "not checked" and x["reason"] == "source is not the file name (without .json)" and x["source"] == "other",
+      "a source must be named after its file, and one that is not shows under the file's name")
+two = src("BOB", GOOD, GOOD, files=["tracker.json", "tracker.json"])
+check([x["state"] for x in two] == ["ok", "not checked"] and two[1]["reason"] == "another file has the same source name",
+      "a second file with the same source name is not checked")
+empty_src = src("CAR", variant(rows=[]))[0]
+check(empty_src["state"] == "ok" and "Nothing for you." in d.render(d.build(with_rows(variant(rows=[])), "CAR", PEOPLE, [], known=KNOWN), "brain"),
+      "a source with no rows for the viewer says so")
+ctl = src("BOB", variant(rows=[{"id": "c", "for": "B\u202eOB\x07", "group": "turn", "line": "a\u202eb\x07c\u200bd", "todo": "\x1bx", "since": "2031-03-10"}]))[0]
+check([(r["for"], r["line"], r["todo"]) for r in ctl["rows"]] == [("BOB", "abcd", "x")], "control and format characters are stripped from row text")
+
+# `for`: a bare string is a login first, the object form says which is meant
+AMB = {**PEOPLE, "ab": "XY"}
+amb_doc = variant(rows=[{"id": "s", "for": "AB", "group": "turn", "line": "string", "since": "2031-03-10"},
+                        {"id": "i", "for": {"initials": "AB"}, "group": "turn", "line": "initials", "since": "2031-03-10"},
+                        {"id": "l", "for": {"login": "ab"}, "group": "turn", "line": "login", "since": "2031-03-10"}])
+amb = with_rows(amb_doc)
+check([r["line"] for r in d.build(amb, "XY", AMB, [], known=set(AMB.values()) | {"AB"})["sources"][0]["rows"]] == ["login", "string"],
+      "a bare string that is also a login resolves to that login's person")
+check([r["line"] for r in d.build(amb, "AB", AMB, [], known=set(AMB.values()) | {"AB"})["sources"][0]["rows"]] == ["initials"],
+      "{\"initials\": ...} is taken as initials, whatever login has the same letters")
+j = json.dumps(d.build(with_rows(GOOD), "BOB", PEOPLE, [], known=KNOWN), sort_keys=True)
+check('"origin": "source:tracker"' in j and '"origin": "km"' in j, "--json tags every row with its origin")
+check(not d.build(SNAP, "BOB", PEOPLE, [])["sources"], "a snapshot without sources has none")
+
+# --- ticket links ---------------------------------------------------------------------------------
+from km.common import ticket_problem  # noqa: E402
+TK = d.Tickets("https://tracker.example/browse/{key}", ["ABC", "X2"])
+check(TK("ABC-12 and X2-3, ABC-12 again; not ABCD-1, not XABC-4, not ABC-5x") ==
+      [{"key": "ABC-12", "url": "https://tracker.example/browse/ABC-12"}, {"key": "X2-3", "url": "https://tracker.example/browse/X2-3"}],
+      "keys of the given prefixes become links, once each, nothing else")
+check(d.Tickets(None, None)("ABC-1") == [] and d.Tickets("http://t/{key}", ["ABC"])("ABC-1") == [], "no or a bad template: no links")
+tk = copy.deepcopy(SNAP)
+next(p for p in tk["prs"] if p["number"] == 101)["title"] = "ABC-77: Pump curve note"
+tk["pages"][0]["ticket"] = "ABC-5"
+tp = d.build(tk, "ALI", PEOPLE, ["DAV"], tickets=TK)
+check(next(r for r in tp["turn"] if r["number"] == 101)["tickets"] == [{"key": "ABC-77", "url": "https://tracker.example/browse/ABC-77"}],
+      "a pull request title with a key gets the ticket link")
+check(all(r["tickets"] == [] for r in tp["turn"] if r["number"] != 101), "... and only that one")
+bp = d.build(tk, "BOB", PEOPLE, ["DAV"], tickets=TK)
+check(next(r for r in bp["pages"] if r["path"] == "plant/overdue.md")["tickets"][0]["key"] == "ABC-5", "a page's ticket field gets the link")
+h = d.render(tp, "brain")
+check('<a class="chip" href="https://tracker.example/browse/ABC-77">ABC-77</a>' in h, "the ticket link is a chip on the row")
+check(d.ticket_text(["ABC-1", "ABC-2"]) == "ABC-1 ABC-2" and d.ticket_text({"x": 1}) == "", "a ticket field as a list is read, anything else is not")
+check(ticket_problem("https://t.example/{key}", ["ABC"]) is None, "a ticket template and prefixes pass")
+for url, pre, what in [("http://t.example/{key}", ["ABC"], "not https"), ("https://t.example/", ["ABC"], "no {key}"),
+                       ("https://t.example/{key}", None, "prefixes missing"), (None, ["ABC"], "the template missing"),
+                       ("https://t.example/{key}", ["abc"], "a prefix in lower case"), ("https://t.example/{key}", ["A.*"], "a pattern as prefix"),
+                       ("https://t.example/{key}", "ABC", "prefixes not a list"), ("https://t.example/{key}{key}", ["ABC"], "{key} twice")]:
+    check(ticket_problem(url, pre) is not None, f"ticket settings refused: {what}")
+
 # --- the people map -------------------------------------------------------------------------------
 check(people_problem({}, None) is None and people_problem({"alice": "ALI"}, ["ALI"]) is None, "a people map and maintainers list pass")
 check(people_problem(["alice"], None) is not None and people_problem({"alice": 7}, None) is not None, "a people map that is no mapping of strings fails")
