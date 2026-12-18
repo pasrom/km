@@ -251,6 +251,24 @@ def people_problem(people=None, maintainers=None) -> str | None:
     return None
 
 
+TICKET_PREFIX = re.compile(r"[A-Z][A-Z0-9]{0,9}")
+
+
+def ticket_problem(url=None, prefixes=None) -> str | None:
+    """Why `ticket_url` (an https template with `{key}`) or `ticket_prefixes` (a list of keys' prefixes
+    such as ABC, for km dashboard's ticket links) is unusable, or None (also when both are unset).
+    Defaults: the brain's schema."""
+    url = SCHEMA.get("ticket_url") if url is None else url
+    prefixes = SCHEMA.get("ticket_prefixes") if prefixes is None else prefixes
+    if url is None and prefixes is None:
+        return None
+    if not (isinstance(url, str) and re.fullmatch(r"https://[^\s\"'<>`]+", url) and url.count("{key}") == 1):
+        return f"ticket_url must be an https address with {{key}} in it once, got {url!r}"
+    if not (isinstance(prefixes, list) and prefixes and all(isinstance(x, str) and TICKET_PREFIX.fullmatch(x) for x in prefixes)):
+        return f"ticket_prefixes must be a list of key prefixes (capital letters and digits, such as ABC), got {prefixes!r}"
+    return None
+
+
 def off_roster(fm: dict) -> list[str]:
     """The owners of a doc that are not on the roster: none when no roster is set or the doc has no owner."""
     roster = SCHEMA.get("owners")
