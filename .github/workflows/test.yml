@@ -33,6 +33,7 @@ jobs:
         run: KM_TEST_UV=forbid bash tests/sync_smoke.sh
       - run: bash tests/list_smoke.sh
       - run: bash tests/ready_smoke.sh
+      - run: bash tests/dashboard_smoke.sh
       - run: bash tests/search_smoke.sh
       - run: bash tests/automerge_smoke.sh
       - run: bash tests/signoff_smoke.sh
