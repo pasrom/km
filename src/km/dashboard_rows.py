@@ -13,7 +13,10 @@ incomplete; data older than STALE_HOURS is marked stale. km computes the age and
 
 `for` names the person: {"login": "..."} or {"initials": "..."}, or a bare string, which is looked up
 as a login first (case-insensitively, through the people map) and else taken as initials; where a
-login and initials could be the same letters, the object form says which is meant.
+login and initials could be the same letters, the object form says which is meant. A {"login": ...}
+the people map lacks names nobody's initials: it is counted as unknown, and shows only on the page of
+that login when no initials are known for it. A viewer known by login only has no initials, so an
+{"initials": ...} row is never on their page, whatever the letters of their login.
 """
 from __future__ import annotations
 
@@ -189,22 +192,37 @@ def for_of(v) -> tuple[str, str]:
     return "any", clean(v)
 
 
-def for_viewer(sources: list[dict], viewer: str, who, known: set[str] | None, now: dt.datetime, open_prs: set[int]) -> list[dict]:
-    """Each source's section for VIEWER: the rows whose `for` (a login, or initials) is the viewer,
-    a bare string resolved as a login first,
-    with their age; how many rows name a person the people map does not know (KNOWN: its initials,
-    None without a map)."""
+def for_viewer(sources: list[dict], viewer: str, who, known: set[str] | None, now: dt.datetime, open_prs: set[int],
+               viewer_login: str | None = None) -> list[dict]:
+    """Each source's section for VIEWER (initials, or VIEWER_LOGIN when no initials are known): the rows
+    whose `for` names the viewer, with their age; how many rows name a person the people map does not
+    know (KNOWN: its initials, None without a map). A viewer known by login only has no initials: a row
+    for {"initials": ...} is never theirs."""
+    me = "@" + viewer_login if viewer_login else viewer
     out = []
     for s in sources:
         rows, unknown = [], 0
         for r in s["rows"]:
-            person = r["for"] if r.get("for_kind") == "initials" else who(r["for"])
+            person = person_of(r, who, viewer_login)
             if known is not None and person not in known:
                 unknown += 1
-            if person != viewer:
+            if person != me or (viewer_login and r.get("for_kind") == "initials"):     # initials are never a login's
                 continue
             at = dt.datetime.fromisoformat(r["since_at"])
             rows.append({**{k: v for k, v in r.items() if k != "since_at"}, "origin": f"source:{s['source']}",
                          "age_days": max(0, (now - at).days), "pr_open": r["pr"] in open_prs})
         out.append({**{k: v for k, v in s.items() if k != "rows"}, "unknown": unknown, "rows": rows})
     return out
+
+
+def person_of(r: dict, who, viewer_login: str | None) -> str | None:
+    """Whom a row's `for` names: initials, "@" + VIEWER_LOGIN for that login (GitHub logins compare
+    case-insensitively), or None for a login the people map lacks (never the login taken as initials)."""
+    kind, name = r.get("for_kind"), r["for"]
+    if kind == "initials":
+        return name
+    if mapped := who.initials(name):
+        return mapped
+    if viewer_login and name.lower() == viewer_login.lower():
+        return "@" + viewer_login
+    return None if kind == "login" else name     # a bare string no login matches: initials
