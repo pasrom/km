@@ -779,7 +779,8 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
             taken.add(src["source"])
         parsed.append(src)
     parsed.sort(key=lambda x: (x["source"], x["file"]))
-    sources = rows_src.for_viewer(parsed, viewer, who, known, now, {p["number"] for p in snap["prs"] if isinstance(p.get("number"), int)})
+    sources = rows_src.for_viewer(parsed, viewer, who, known, now, {p["number"] for p in snap["prs"] if isinstance(p.get("number"), int)},
+                                  viewer_login=None if own_pages else viewer)
     notes = list(snap["notes"])
     if own_pages and snap.get("default_oid") and snap.get("local_commit") != snap["default_oid"]:
         notes.append(f"\"Your pages\" reads this copy at {str(snap.get('local_commit'))[:8]}, not the default branch on GitHub "
@@ -1096,7 +1097,9 @@ Your pages (owner), against the local date of the run that read the data: D1 rev
   request as open, is not implemented)
 From <source>: rows from a file another tool wrote (km reads, runs nothing), one section per source,
   sorted by km (group turn/waiting/info, oldest first, id); not checked, incomplete or stale is shown;
-  `for` as {"login": ...} or {"initials": ...}, a bare string is a login first; none where CI is set
+  `for` as {"login": ...} or {"initials": ...}, a bare string is a login first; a login the people map
+  lacks is no one's initials (counted as unknown), and initials are no viewer's known by login only;
+  none where CI is set
 Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option or
   --as, a snapshot that cannot be read), 3 GitHub could not be read (who is signed in, or the open
   pull requests): no page

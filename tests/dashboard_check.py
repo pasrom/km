@@ -511,6 +511,24 @@ check([r["line"] for r in d.build(amb, "XY", AMB, [], known=set(AMB.values()) | 
       "a bare string that is also a login resolves to that login's person")
 check([r["line"] for r in d.build(amb, "AB", AMB, [], known=set(AMB.values()) | {"AB"})["sources"][0]["rows"]] == ["initials"],
       "{\"initials\": ...} is taken as initials, whatever login has the same letters")
+# a login the people map lacks is nobody's initials, even with the same letters
+lg_doc = variant(rows=[{"id": "l", "for": {"login": "AB"}, "group": "turn", "line": "login AB", "since": "2031-03-10"},
+                       {"id": "s", "for": "Alice", "group": "turn", "line": "bare Alice", "since": "2031-03-10"}])
+lg = d.build(with_rows(lg_doc), "AB", {**PEOPLE, "abby": "AB"}, [], known=KNOWN | {"AB"})["sources"][0]
+check(lg["rows"] == [] and lg["unknown"] == 1, "{\"login\": \"AB\"} the people map lacks: not on AB's page, counted as unknown")
+def rows_without_map(viewer, own):
+    return [r["line"] for r in d.build(with_rows(lg_doc), viewer, {}, [], own_pages=own, known=None)["sources"][0]["rows"]]
+
+
+check(rows_without_map("ab", False) == ["login AB"] and rows_without_map("alice", False) == ["bare Alice"],
+      "no people map: a login in for matches the signed-in login in any case")
+check(rows_without_map("AB", True) == [], "no people map: {\"login\": \"AB\"} is not the viewer with initials AB")
+ini_doc = variant(rows=[{"id": "i", "for": {"initials": "DAV"}, "group": "turn", "line": "initials DAV", "since": "2031-03-10"},
+                        {"id": "a", "for": {"initials": "@dav"}, "group": "turn", "line": "initials @dav", "since": "2031-03-10"},
+                        {"id": "s", "for": "DAV", "group": "turn", "line": "bare DAV", "since": "2031-03-10"}])
+for people, what in ((PEOPLE, "with a people map"), ({}, "no people map")):
+    got = [r["line"] for r in d.build(with_rows(ini_doc), "dav" if people else "Dav", people, [], own_pages=False, known=None)["sources"][0]["rows"]]
+    check(got == ["bare DAV"], f"{what}: a viewer known by login only never gets an {{\"initials\": ...}} row, a bare string is their login ({got})")
 j = json.dumps(d.build(with_rows(GOOD), "BOB", PEOPLE, [], known=KNOWN), sort_keys=True)
 check('"origin": "source:tracker"' in j and '"origin": "km"' in j, "--json tags every row with its origin")
 check(not d.build(SNAP, "BOB", PEOPLE, [])["sources"], "a snapshot without sources has none")
