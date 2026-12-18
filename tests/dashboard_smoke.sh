@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Smoke test for `km dashboard`: the rules from a recorded snapshot (tests/dashboard_check.py), then
 # the command against a stand-in gh: a page from a snapshot, the default place for it (in the git
-# directory, never tracked), exit 2 and no page when the pull requests cannot be read, and a read
-# where every request but the pull request list fails: rows marked "not checked", the request count
-# in the footer, only reads; rows files (--rows and the drop folder, kept in a saved snapshot) and
-# ticket links.
+# directory, never tracked), exit 2 and one line for a snapshot that cannot be read, exit 3 and no
+# page when GitHub cannot be read, and a read where every request but the pull request list fails:
+# rows marked "not checked", the request count in the footer, only reads; rows files (--rows and the
+# drop folder, kept in a saved snapshot, none read where CI is set) and ticket links.
 # Run:  bash tests/dashboard_smoke.sh
 set -u
 source "$(dirname "$0")/lib.sh"
@@ -141,6 +141,17 @@ out=$(cd "$T/brain" && km dashboard --as BOB --snapshot "$FIX" --rows "$ROWS" --
 out=$(cd "$T/brain" && CI=true km dashboard --as BOB --snapshot "$FIX" --rows "$ROWS" --out "$T/rows-ci" 2>&1); code=$?
 [ "$code" = 0 ] && ! grep -q "From tracker" "$T/rows-ci/BOB.html" && grep -q "rows files from other tools are not read where CI is set" "$T/rows-ci/BOB.html" \
   && ok "with CI set, no rows file is read and a note says so" || { echo "$out"; no "rows under CI ($code)"; }
+out=$(cd "$T/brain" && CI=true kmpy - "$FIX" "$ROWS" 2>&1 <<'PY'
+import sys
+from km import dashboard as d, dashboard_rows as rows
+read, load = [], rows.load
+rows.load = lambda p: read.append(p) or load(p)
+sys.argv = ["km dashboard", "--as", "BOB", "--snapshot", sys.argv[1], "--rows", sys.argv[2], "--json"]
+code = d.main()
+print(f"exit {code}, {len(read)} rows files opened")
+PY
+)
+out_has "exit 0, 0 rows files opened" && ok "with CI set, a --rows file is not even opened" || { echo "$out"; no "--rows opened under CI"; }
 out=$(cd "$T/brain" && km dashboard --as BOB --snapshot "$FIX" --rows "$ROWS" --json 2>&1)
 out_has '"origin": "source:tracker"' && out_has '"origin": "km"' && ok "--json tags each row with its origin" || no "--json origin"
 printf '{not json' > "$T/bad.json"
@@ -164,6 +175,20 @@ rm "$T/brain/.git/km-dashboard-rows/tracker.json"
 out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$T/saved.json" --out "$T/drop2" 2>&1); code=$?
 [ "$code" = 0 ] && grep -q "ABC-2 waits for your answer" "$T/drop2/ALI.html" && cmp -s "$T/drop/ALI.html" "$T/drop2/ALI.html" \
   && ok "the snapshot keeps the rows: the same page again without the file" || { echo "$out"; no "rows in snapshot ($code)"; }
+out=$(cd "$T/brain" && CI=true km dashboard --as ALI --snapshot "$T/saved.json" --out "$T/drop-ci" 2>&1); code=$?
+[ "$code" = 0 ] && ! grep -q "ABC-2" "$T/drop-ci/ALI.html" && grep -q "not read where CI is set" "$T/drop-ci/ALI.html" \
+  && ok "with CI set, a snapshot's saved rows are not shown either" || { echo "$out"; no "saved rows under CI ($code)"; }
+kmpy - "$T/brain/.git/km-dashboard-rows/tracker.json" <<'PY'
+import datetime as dt, json, sys
+now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"km_rows": 1, "source": "tracker", "generated_at": now, "complete": True,
+           "rows": [{"id": "ABC-3", "for": "alice", "group": "turn", "line": "ABC-3 from CI", "since": now}]},
+          open(sys.argv[1], "w"))
+PY
+out=$(cd "$T/brain" && CI=true PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/live-ci" --save "$T/saved-ci.json" 2>&1); code=$?
+[ "$code" = 0 ] && ! grep -q "ABC-3" "$T/live-ci/ALI.html" && kmpy -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["sources"] != [])' "$T/saved-ci.json" \
+  && ok "with CI set, a live run reads no drop folder and saves no rows" || { echo "$out"; no "live run under CI ($code)"; }
+rm "$T/brain/.git/km-dashboard-rows/tracker.json"
 out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$FIX" --out "$T/drop3" 2>&1)
 ! grep -q "From " "$T/drop3/ALI.html" && ok "no rows, no source section" || no "no rows"
 
