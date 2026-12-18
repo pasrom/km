@@ -1,0 +1,385 @@
+"""The rules of `km dashboard`, from a recorded snapshot with invented data
+(tests/fixtures/dashboard/brain.json): every signal at least once, the order of precedence, the
+negative cases, and per rule a mutation check (flip the one input the rule keys on and the row
+changes). Also the page itself: self-contained, escaped, the same for the same data.
+
+    python3 tests/dashboard_check.py
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ["KM_ROOT"] = tempfile.mkdtemp()   # km.common reads a brain at import: an empty one
+from km import dashboard as d  # noqa: E402
+from km.common import people_problem  # noqa: E402
+
+SNAP = json.loads((Path(__file__).parent / "fixtures" / "dashboard" / "brain.json").read_text(encoding="utf-8"))
+PEOPLE = SNAP["people"]
+fails = 0
+
+
+def check(cond: bool, what: str) -> None:
+    global fails
+    print(("  ok:   " if cond else "  FAIL: ") + what)
+    fails += not cond
+
+
+def page(viewer: str, snap: dict | None = None) -> dict:
+    s = snap or SNAP
+    return d.build(s, viewer, PEOPLE, s["maintainers"])
+
+
+def row(viewer: str, number: int, snap: dict | None = None) -> dict | None:
+    p = page(viewer, snap)
+    return next((r for g in ("turn", "wait") for r in p[g] if r["number"] == number), None)
+
+
+def rid(viewer: str, number: int, snap: dict | None = None) -> str | None:
+    r = row(viewer, number, snap)
+    return r["id"] if r else None
+
+
+def mutate(number: int, fn) -> dict:
+    s = copy.deepcopy(SNAP)
+    fn(next(p for p in s["prs"] if p["number"] == number), s, str(number))
+    return s
+
+
+# --- every signal ---------------------------------------------------------------------------------
+expect = [("ALI", 101, "A1"), ("ALI", 102, "A2"), ("ALI", 103, "A3"), ("ALI", 104, "A4"), ("ALI", 105, "A5"),
+          ("ALI", 106, "A6"), ("ALI", 107, "A7"), ("ALI", 108, "W1"), ("ALI", 109, "A8"), ("ALI", 110, "A9"),
+          ("ALI", 111, "W2"), ("ALI", 112, "W3"), ("ALI", 114, "R1"), ("BOB", 108, "R1"), ("BOB", 115, "R2"),
+          ("BOB", 114, "R3"), ("BOB", 103, "W4"), ("DAV", 111, "M1"), ("DAV", 112, "M2"), ("DAV", 119, "M2"),
+          ("ALI", 116, "A3"), ("ALI", 117, "W1"), ("ALI", 119, "A9"), ("BOB", 123, "W5"), ("ALI", 123, "A4"),
+          ("ALI", 126, "W2"), ("DAV", 126, "M3")]
+for viewer, n, sid in expect:
+    got = rid(viewer, n)
+    check(got == sid, f"#{n} for {viewer}: {sid} (got {got})")
+check(row("ALI", 101)["line"] == "Conflict with the default branch in 1 page", "A1 names the count of pages in conflict")
+check(row("ALI", 110)["todo"].startswith("Push again"), "A9 without a run record: push again")
+check(".github/workflows/x.yml" in row("ALI", 119)["todo"], "A9 for a control file names the file")
+check(row("ALI", 102)["link"].endswith("/job/1"), "A2 links the failed check")
+check(row("BOB", 108)["link"].endswith("/files"), "R1 links the files view")
+check("(overdue)" in row("ALI", 117)["line"] and row("ALI", 117)["todo"] == "Remind BOB.", "W1 after the nudge limit: overdue, remind")
+check("(overdue)" not in row("ALI", 108)["line"] and not row("ALI", 108)["todo"], "W1 before the nudge limit: no reminder")
+check(row("ALI", 114)["line"] == "CAR asks for your review (6 days)", "R1 shows the author's initials and the days since the request")
+
+# --- precedence -----------------------------------------------------------------------------------
+r = row("ALI", 116)
+check(r["also"] == ["1 page needs a person's sign-off and nobody was asked",
+                    "Update your branch (only the generated index conflicts)"], f"A3 + A6 + A8 shows A3 with two chips ({r['also']})")
+check(row("ALI", 117)["also"] == ["Update your branch (only the generated index conflicts)"], "W1 + A8 shows W1, A8 as a chip")
+check(row("ALI", 117)["group"] == "wait" and row("ALI", 101)["group"] == "turn", "W rows wait, A rows are your turn")
+ali = page("ALI")
+check([x["id"] for x in ali["turn"]][:1] == ["R1"], "someone waiting for you comes first in your turn")
+dav = page("DAV")
+ids = [x["id"] for x in dav["turn"]]
+check(sorted(ids[:4]) == ["M1", "M2", "M2", "M3"] and all(not i.startswith("M") for i in ids[4:]), f"a maintainer's merge and approval rows come first ({ids})")
+
+# --- negative cases -------------------------------------------------------------------------------
+check(all(x["number"] != 113 for v in PEOPLE.values() for g in ("turn", "wait") for x in page(v)[g]), "a draft raises no row for anyone")
+bob = page("BOB")
+check([x["number"] for x in bob["drafts"]] == [113] and bob["drafts"][0]["also"] == ["conflict"], "a draft is listed for its author with its chips")
+check(rid("ALI", 105) == "A5" and "New comment" not in " ".join(row("ALI", 105)["also"]), "a bot's comment is no A4")
+check(d.facts(SNAP["prs"][17], SNAP, d.People(PEOPLE))["ci"] == "none", "green from another workflow alone is ci none, not pass")
+check(rid("ALI", 120) == "A5" or "nobody was asked" not in (row("ALI", 120) or {}).get("line", ""), "a reviewer who already reviewed still counts as asked")
+check("nobody was asked" not in " ".join([row("ALI", 120)["line"], *row("ALI", 120)["also"]]), "... and raises no A6")
+r = row("ALI", 121)
+check(r is not None and "files not checked" in r["notes"] and "check not checked" in r["notes"], "a failed read marks the row not checked, it is not dropped")
+r = row("ALI", 122)
+check(r["id"] == "A1" and "conflict kind not checked" in r["notes"] and "pages not checked" in r["notes"],
+      f"unread blobs and an unread overlap are marked not checked ({r['id']}, {r['notes']})")
+check("conflict kind not checked" not in row("ALI", 101)["notes"] and "pages not checked" not in row("ALI", 101)["notes"],
+      "... and only then")
+check("states:OPEN" in d.QUERY.replace(" ", ""), "only open pull requests are read: a merged one never appears")
+check('"--paginate"' not in Path(d.__file__).read_text(encoding="utf-8"), "no --paginate in any call")
+s = mutate(108, lambda p, s, n: p.update(mergeable="UNKNOWN"))
+check("merge state not checked" in row("ALI", 108, s)["notes"] and any("had not yet computed" in x for x in page("ALI", s)["notes"]),
+      "a merge state GitHub has not computed is marked, not read as no conflict")
+check("merge state not checked" not in row("BOB", 108, s)["notes"], "... on the author's row only")
+
+# --- mutation checks: flip the one input, the row changes -----------------------------------------
+def gone(viewer, n, sid, fn, what):
+    after = rid(viewer, n, mutate(n, fn))
+    check(rid(viewer, n) == sid and after != sid, f"{sid} keys on {what} (#{n}: {sid} -> {after})")
+
+def ci(conclusion):
+    def fn(p, s, n):
+        p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0]["conclusion"] = conclusion
+    return fn
+
+gone("ALI", 101, "A1", lambda p, s, n: p.update(mergeable="MERGEABLE"), "the conflict")
+gone("ALI", 101, "A1", lambda p, s, n: s["overlap"].update({n: []}), "a page both sides changed")
+gone("ALI", 102, "A2", ci("SUCCESS"), "a failed ci check")
+gone("ALI", 103, "A3", lambda p, s, n: p["reviewThreads"]["nodes"][0].update(isResolved=True), "an open thread")
+gone("ALI", 104, "A4", lambda p, s, n: p["commits"]["nodes"][0]["commit"].update(committedDate="2031-03-06T10:00:00Z"), "a comment after the last push")
+gone("ALI", 105, "A5", lambda p, s, n: p.update(body=f"Last reviewed: {p['headRefOid']}"), "the Last reviewed line")
+gone("ALI", 106, "A6", lambda p, s, n: s["docs"][n][0].update(signed=True), "an unsigned human-level page")
+gone("ALI", 106, "A6", lambda p, s, n: p["reviewRequests"]["nodes"].append({"requestedReviewer": {"__typename": "User", "login": "bob"}}), "nobody asked")
+gone("ALI", 107, "A7", lambda p, s, n: p["latestReviews"]["nodes"][0].update(state="COMMENTED"), "a reviewer's approval")
+
+# --- A7 counts only approvals from the people map ---------------------------------------------------
+r = row("ALI", 107)
+check(r["todo"] == "Ask Claude: `km approve plant/page-0.md --by BOB`, commit it on its own, push." and r["line"].startswith("BOB approved"),
+      "A7: a mapped approver gives km approve --by with their initials")
+for n, at in ((127, "@mallory"), (128, "@car")):
+    r = row("ALI", n)
+    check(r["id"] == "A7" and "km approve" not in r["todo"] and "--by" not in r["todo"]
+          and r["line"] == f"{at} approved, not in the people map: no sign-off", f"#{n}: an unmapped approver is {at}, no --by ({r})")
+    f = d.facts(next(p for p in SNAP["prs"] if p["number"] == n), SNAP, d.People(PEOPLE))
+    check(f["approved_by_reviewer"] == [] and f["approved_not_counted"] == [at], f"#{n}: {at} is not counted as an approval")
+check("CAR" not in row("ALI", 128)["line"] + row("ALI", 128)["todo"], "a login that looks like initials is never shown as them")
+member = mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0].update(authorAssociation="MEMBER"))
+check("--by" not in row("ALI", 127, member)["todo"], "with a people map, an unmapped member's approval is not counted either")
+both = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"].append(
+    {"author": {"__typename": "User", "login": "mallory"}, "authorAssociation": "NONE", "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z"}))
+r = row("ALI", 107, both)
+check(r["todo"].endswith("--by BOB`, commit it on its own, push.") and "(@mallory approved too, not in the people map: no sign-off)" in r["line"],
+      "a mapped and an unmapped approval: --by the mapped initials, the other named as @login")
+owned = mutate(107, lambda p, s, n: (s["docs"][n].append({"path": "plant/page-1.md", **s["docs"][n][0], "path": "plant/page-1.md", "owners": ["BOB"]})))
+check("km approve plant/page-1.md --by BOB" in row("ALI", 107, owned)["todo"], "A7 picks the open page the approver owns")
+nomap = lambda s, n: d.build(s, "alice", {}, [])["turn"]
+r = next(x for x in nomap(SNAP, 127) if x["number"] == 127)
+check("--by" not in r["todo"] and r["line"].startswith("@mallory approved, not in"), "no people map: an outsider (NONE) is not counted")
+r = next(x for x in nomap(member, 127) if x["number"] == 127)
+check(r["line"] == "@mallory approved; the sign-off is not in the page yet" and "--by INITIALS" in r["todo"] and "--by @" not in r["todo"],
+      "no people map: a member's approval counts, but km approve gets no login as initials")
+r = next(x for x in d.build(SNAP, "ALI", {"alice": "ALI"}, [], roster=False)["turn"] if x["number"] == 107)
+check(r["line"].startswith("@bob approved; the sign-off") and "--by INITIALS" in r["todo"],
+      "only the viewer's own initials (no roster): the association fallback still applies")
+check("--by" not in next(x for x in nomap(mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0].pop("authorAssociation")), 127)
+                         if x["number"] == 127)["todo"], "no people map and no authorAssociation (an older snapshot): not counted")
+evil = mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0]["author"].update(login='<b>x"y`z'))
+h = d.render(d.build(evil, "ALI", PEOPLE, []), "brain")
+check("<b>x" not in h and "&lt;b&gt;x&quot;y" in h, "an approver's login is escaped on the page")
+gone("ALI", 108, "W1", lambda p, s, n: p["reviewRequests"]["nodes"].clear(), "a pending request")
+gone("ALI", 109, "A8", lambda p, s, n: p.update(mergeable="MERGEABLE"), "an index-only conflict")
+gone("ALI", 110, "A9", lambda p, s, n: s["runs"].update({n: [{"name": "ci", "status": "completed", "conclusion": "action_required"}]}), "no ci run")
+gone("ALI", 111, "W2", lambda p, s, n: p["labels"]["nodes"].clear(), "the km:ready label")
+gone("ALI", 112, "W3", lambda p, s, n: s["runs"].update({n: []}), "a run waiting for approval")
+gone("BOB", 108, "R1", lambda p, s, n: p["reviewRequests"]["nodes"].clear(), "the request to the viewer")
+gone("BOB", 115, "R2", lambda p, s, n: p["reviewThreads"]["nodes"][0]["last"]["nodes"][0]["author"].update(login="bob"), "an answer by someone else")
+gone("BOB", 114, "R3", lambda p, s, n: s["docs"][n][0].update(owners=["CAR"]), "the viewer owning a changed page")
+gone("BOB", 103, "W4", lambda p, s, n: p["reviewThreads"]["nodes"][0].update(isResolved=True), "the viewer's open thread")
+gone("DAV", 111, "M1", ci("FAILURE"), "a passing check")
+gone("DAV", 112, "M2", lambda p, s, n: s["runs"].update({n: []}), "a waiting run")
+check(rid("BOB", 103, mutate(103, lambda p, s, n: p["reviewThreads"]["nodes"][0]["last"]["nodes"][0]["author"].update(login="alice"))) == "R2",
+      "W4 gives way to R2 once the author answered")
+label_by_bob = mutate(111, lambda p, s, n: s["docs"][n][0].update(level="human"))
+check(rid("DAV", 111, label_by_bob) == "M1", "a label another person applied counts whatever the levels")
+
+# --- km:ready set by the author, a bot or an app: km ready decides, never "Ready to merge" -------------
+def self_label(fn):
+    def go(p, s, n):
+        fn(p["timelineItems"]["nodes"][0]["actor"])
+    return go
+
+for what, fn in [("its author", lambda a: None), ("its author, in other case", lambda a: a.update(login="Alice")),
+                 ("a bot", lambda a: a.update(login="helper[bot]", __typename="Bot")),
+                 ("an app's bot account", lambda a: a.update(login="some-app", __typename="Bot")),
+                 ("a deleted account", lambda a: a.update(login="ghost")), ("nobody known", lambda a: a.update(login=None))]:
+    s = mutate(126, self_label(fn))
+    r_dav, r_ali = row("DAV", 126, s), row("ALI", 126, s)
+    check(r_dav["id"] == "M3" and "Ready to merge" not in [r_dav["line"], *r_dav["also"]] and "Merge (rebase)." != r_dav["todo"]
+          and "km ready o/brain 126" in r_dav["todo"], f"km:ready set by {what}: the maintainer runs km ready, no Ready to merge")
+    check(r_ali["id"] == "W2" and "km ready" in r_ali["line"] and any("`km ready` decides" in x for x in r_ali["notes"]),
+          f"... and the author's row says km ready decides ({what})")
+# the self-promotion case: a doc that was `approval: human` at the base is `ai` at the head; the page reads
+# only the head, so its own label never makes it Ready to merge
+promo = mutate(126, lambda p, s, n: s["docs"][n][0].update(level="ai"))
+check(rid("DAV", 126, promo) == "M3" and "Ready to merge" not in d.render(page("DAV", promo), "brain").split("#126")[1].split("</div>")[0],
+      "a self-labelled pull request whose pages read ai at the head is not Ready to merge")
+check(not any("`km ready` decides" in x for x in row("ALI", 111)["notes"]), "... and a label another person set has no such chip")
+gone("DAV", 126, "M3", lambda p, s, n: p["labels"]["nodes"].clear(), "the label")
+gone("DAV", 126, "M3", lambda p, s, n: p.update(baseRefName="other"), "the default branch as base")
+
+# --- the maintainer's own pull request: the merge or the approval is theirs ---------------------------
+own = mutate(111, lambda p, s, n: p["author"].update(login="dave"))
+check(rid("DAV", 111, own) == "M1", "the maintainer's own ready pull request is theirs to merge")
+check(rid("DAV", 111, mutate(111, lambda p, s, n: (p["author"].update(login="dave"), p.update(baseRefName="other")))) == "W2",
+      "... only onto the default branch, as every M1")
+own126 = mutate(126, lambda p, s, n: (p["author"].update(login="dave"), p["timelineItems"]["nodes"][0]["actor"].update(login="dave")))
+check(rid("DAV", 126, own126) == "M3", "the maintainer's own label on their own pull request: km ready decides")
+own119 = mutate(112, lambda p, s, n: p["author"].update(login="dave"))
+check(rid("DAV", 112, own119) == "M2", "the maintainer's own pull request waiting for approval: theirs to approve")
+def wf(p, s, n):
+    s["files"][n].append({"filename": ".github/workflows/y.yml", "previous_filename": None, "status": "modified", "sha": "e" * 40})
+theirs, mine = mutate(112, wf), mutate(112, lambda p, s, n: (wf(p, s, n), p["author"].update(login="dave")))
+check(row("DAV", 112, mine)["todo"] == row("DAV", 112, theirs)["todo"] == "Look at .github/workflows/y.yml, then Approve and run.",
+      "... with the same text as on anyone's, naming the control file")
+check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(baseRefName="other"))) != "M1", "M1 needs the default branch as base")
+
+# --- guards each rule keeps --------------------------------------------------------------------------
+for st in ("superseded", "obsolete"):
+    gone("ALI", 106, "A6", lambda p, s, n, st=st: s["docs"][n][0].update(status=st), f"a page that is not {st}")
+unknown_merge = mutate(110, lambda p, s, n: p.update(mergeable="UNKNOWN"))
+r = row("ALI", 110, unknown_merge)
+check(r is None or "No check result" not in " ".join([r["line"], *r["also"]]), "A9 waits until GitHub knows there is no conflict")
+gone("BOB", 114, "R3", lambda p, s, n: p["comments"]["nodes"].append(
+    {"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-09T10:00:00Z", "url": "https://github.com/o/brain/pull/114#c"}),
+     "the owner not having taken part yet")
+many = mutate(116, lambda p, s, n: (ci("FAILURE")(p, s, n), p.update(body="A change."), p["comments"]["nodes"].append(
+    {"author": {"__typename": "User", "login": "carol"}, "createdAt": "2031-03-09T10:00:00Z", "url": "https://github.com/o/brain/pull/116#c"})))
+r = row("ALI", 116, many)
+check(r["id"] == "A2" and r["also"] == ["1 review comment is open", "New comment from CAR since your last push", "Not prepared for the merge"],
+      f"at most three later matches become chips ({r['also']})")
+
+# --- the order of the rows -------------------------------------------------------------------------
+def aged(ages: dict) -> dict:
+    x = copy.deepcopy(SNAP)
+    for p in x["prs"]:
+        if p["number"] in ages:
+            p["createdAt"] = ages[p["number"]]
+    return x
+old = aged({103: "2031-02-01T09:00:00Z", 101: "2031-03-10T09:00:00Z", 115: "2031-01-01T09:00:00Z", 114: "2031-01-01T09:00:00Z",
+            117: "2031-02-01T09:00:00Z", 126: "2031-02-15T09:00:00Z", 119: "2031-01-01T09:00:00Z"})
+check([r["number"] for r in page("ALI", old)["turn"]] == [114, 115, 119, 103, 102, 104, 105, 106, 107, 109, 110, 116, 118, 120, 121, 122, 123, 125, 127, 128, 101],
+      "your turn: someone waiting for you first, then the oldest, then by number")
+check([r["number"] for r in page("ALI", old)["wait"]] == [117, 126, 108, 111, 112, 124], "waiting on others: the oldest first, then by number")
+check([r["number"] for r in page("BOB", old)["turn"]] == [115, 117, 108, 124, 125, 114],
+      "a request or an answer to you comes before an older page you own")
+check([r["id"] for r in page("DAV", old)["turn"]] == ["M2", "M3", "M1", "M2"], "the maintainer's rows: the oldest first")
+
+# --- your pages: the status and the 30-day edge -------------------------------------------------------
+def pages_of(**changes) -> list:
+    x = copy.deepcopy(SNAP)
+    x["pages"][0].update(changes)        # plant/overdue.md, bob's
+    return [(r["id"], r["path"]) for r in page("BOB", x)["pages"] if r["path"] == "plant/overdue.md"]
+check(pages_of(status="review") == [("D3", "plant/overdue.md")] and pages_of(status="draft") == [("D5", "plant/overdue.md")]
+      and pages_of(status="superseded") == [], "a passed review_by is overdue only on a page in service")
+check(pages_of(review_by="2031-04-13") == [("D2", "plant/overdue.md")] and pages_of(review_by="2031-04-14") == [],
+      "due soon is within 30 days, and not on the 31st")
+check(pages_of(review_by="2031-03-14") == [("D2", "plant/overdue.md")] and pages_of(review_by="2031-03-13") == [("D1", "plant/overdue.md")],
+      "due today is not yet overdue")
+
+# --- the request cap and the file list's cut-off, against a stand-in gh ---------------------------
+class Ran:
+    def __init__(self, out):
+        self.returncode, self.stdout = 0, json.dumps(out).encode()
+calls = []
+real_gh = d.gh_run
+d.gh_run = lambda *a, **k: (calls.append(a), Ran([]))[1]
+api = d.Api(limit=2)
+got = [api("api", "a"), api("api", "b"), api("api", "c")]
+check(len(calls) == 2 and got == [[], [], None] and api.capped and api.count == 2, "the request cap holds: no call past it")
+check(d.Api().limit == d.MAX_REQUESTS == 300, "a run is capped at 300 requests")
+files = [{"filename": f"p/{i}.md", "status": "modified", "sha": "a" * 40} for i in range(100)]
+d.gh_run = lambda *a, **k: (calls.append(a), Ran(files[:100]))[1]
+check(d.read_files(d.Api(), "o/brain", 1) is None, "a file list of 100 (one full page) counts as not read")
+d.gh_run = lambda *a, **k: (calls.append(a), Ran(files[:99]))[1]
+check(len(d.read_files(d.Api(), "o/brain", 1)) == 99 and "per_page=100" in calls[-1][1], "99 files are read, from one page of 100")
+d.gh_run = real_gh
+
+# --- rule A: a requested reviewer who answered after the last push ----------------------------------
+check(rid("BOB", 123) == "W5" and row("BOB", 123)["group"] == "wait" and row("BOB", 123)["line"] == "You answered; waits for ALI",
+      "a requested reviewer who commented after the last push waits on the author")
+check(rid("ALI", 123) == "A4" and row("ALI", 123)["line"] == "BOB answered your review request since your last push"
+      and not any(x.startswith("Waits for") for x in row("ALI", 123)["also"]), "... and the author's row says the reviewer answered, no W1")
+check(rid("BOB", 124) == "R1" and row("BOB", 124)["line"] == "ALI asks for your review (3 days)",
+      "a push after the comment gives the turn back; days count from the push, the later of push and request")
+check(rid("BOB", 125) == "R1", "a request after the review gives the turn back")
+check(row("ALI", 125)["also"] == ["Waits for BOB since 5 days"], "W1 counts days from the later request")
+gone("BOB", 123, "W5", lambda p, s, n: p["comments"]["nodes"][0].update(createdAt="2031-03-01T08:00:00Z"), "a comment after the push")
+gone("BOB", 123, "W5", lambda p, s, n: p["commits"]["nodes"][0]["commit"].update(committedDate="2031-03-07T10:00:00Z"), "the last push")
+gone("BOB", 123, "W5", lambda p, s, n: p["comments"]["nodes"][0]["author"].update(login="carol"), "the viewer being the one who commented")
+gone("BOB", 123, "W5", lambda p, s, n: p["timelineItems"]["nodes"].append(
+    {"__typename": "HeadRefForcePushedEvent", "createdAt": "2031-03-07T10:00:00Z", "actor": {"__typename": "User", "login": "alice"}}),
+     "a force-push after the comment")
+gone("BOB", 123, "W5", lambda p, s, n: p["comments"]["nodes"].append(
+    {"author": {"__typename": "User", "login": "alice"}, "createdAt": "2031-03-07T10:00:00Z", "url": "https://github.com/o/brain/pull/123#c"}),
+     "the author's reply")
+gone("ALI", 123, "A4", lambda p, s, n: p["commits"]["nodes"][0]["commit"].update(committedDate="2031-03-07T10:00:00Z"), "the reviewer's answer after the push")
+by_review = mutate(123, lambda p, s, n: (p["comments"]["nodes"].clear(),
+                                         p["reviews"]["nodes"].append({"author": {"__typename": "User", "login": "bob"}, "state": "COMMENTED",
+                                                                       "submittedAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/123#r"})))
+check(rid("BOB", 123, by_review) == "W5", "a review of any state answers too")
+by_thread = mutate(123, lambda p, s, n: (p["comments"]["nodes"].clear(), p["reviewThreads"]["nodes"].append(
+    {"isResolved": True, "first": {"nodes": [{"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/123#t"}]},
+     "last": {"nodes": [{"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/123#t"}]}})))
+check(rid("BOB", 123, by_thread) == "W5", "a review comment answers too")
+by_bot = mutate(123, lambda p, s, n: p["comments"]["nodes"][0]["author"].update(login="helper[bot]", __typename="Bot"))
+check(rid("BOB", 123, by_bot) == "R1", "a bot's comment answers nothing")
+
+# --- your pages -----------------------------------------------------------------------------------
+check([(x["id"], x["path"]) for x in bob["pages"]] == [
+    ("D1", "plant/overdue.md"), ("D3", "plant/in-review-ai.md"), ("D3", "plant/in-review-human.md"),
+    ("D2", "plant/soon.md"), ("D5", "plant/draft.md")], f"your pages: overdue, in review, due soon, drafts ({[x['path'] for x in bob['pages']]})")
+check(bob["pages"][1]["todo"] == "Ask Claude `/km review plant/in-review-ai.md`." and bob["pages"][2]["todo"] == "Ask a colleague to review it.",
+      "D3 says who signs off by level")
+check(not any(x["path"] == "plant/alices.md" for x in bob["pages"]), "another owner's page is not yours")
+def day(today: str, now: str | None = None) -> dict:
+    x = copy.deepcopy(SNAP)
+    x["today"] = today
+    if now:
+        x["now"] = now
+    return x
+check(next(r for r in page("BOB", day("2031-02-28"))["pages"] if r["path"] == "plant/overdue.md")["id"] == "D2"
+      and next(r for r in page("BOB", day("2031-03-02"))["pages"] if r["path"] == "plant/overdue.md")["id"] == "D1",
+      "Your pages counts from the run's local date in the snapshot")
+late = day("2031-03-02", "2031-03-01T23:30:00+00:00")
+check(next(r for r in page("BOB", late)["pages"] if r["path"] == "plant/overdue.md")["id"] == "D1",
+      "... a run east of UTC just after its midnight: the local date, not the UTC one")
+old = copy.deepcopy(SNAP)
+del old["today"]
+check(d.run_day(old, d.t(old["now"])) == d.t(old["now"]).astimezone().date(), "a snapshot without the date: the local date here")
+check(d.build(SNAP, "alice", {}, [], own_pages=False)["pages"] == [], "without initials the pages are not checked")
+
+stale = copy.deepcopy(SNAP)
+stale["default_oid"] = "f" * 40
+check(any("reads this copy at" in x for x in page("BOB", stale)["notes"]), "pages from a copy behind GitHub say so")
+stale["default_oid"] = stale["local_commit"]
+check(not any("reads this copy at" in x for x in page("BOB", stale)["notes"]), "... and not when it is current")
+
+# --- a doc at the head ----------------------------------------------------------------------------
+FM = "---\ntype: note\ntitle: T\naudience: internal\napproval: human\nowner: BOB\nstatus: {st}\n{extra}---\nbody\n"
+person = d.doc_facts(FM.format(st="accepted", extra="approved_by: BOB\napproved_digest: abc\n"))
+ai = d.doc_facts(FM.format(st="accepted", extra="approved_by: ai:some-model\napproved_digest: abc\n"))
+unsigned = d.doc_facts(FM.format(st="review", extra=""))
+broken = d.doc_facts("---\ntitle: [unclosed\n---\nbody\n")
+check(person["signed"] and person["level"] == "human" and person["owners"] == ["BOB"], "a person's sign-off counts as signed")
+check(not ai["signed"], "an AI's sign-off is no person's")
+check(not unsigned["signed"] and unsigned["status"] == "review", "no approved_by: not signed")
+check(broken["level"] == "human" and not broken["signed"], "unparsable frontmatter: level human, not signed")
+check(not d.doc_facts(None)["read"], "an unread blob is marked unread")
+
+# --- the page -------------------------------------------------------------------------------------
+evil = mutate(101, lambda p, s, n: p.update(title='<script>alert(1)</script> & "x"'))
+html_a = d.render(page("ALI", evil), "brain")
+check("<script>" not in html_a and "&lt;script&gt;" in html_a, "titles are escaped")
+check("<script" not in d.render(page("ALI"), "brain") and " src=" not in html_a and "<link" not in html_a,
+      "self-contained: no script, no external asset")
+check(d.render(page("ALI"), "brain") == d.render(page("ALI"), "brain"), "the same data gives the same page")
+empty = copy.deepcopy(SNAP)
+empty["prs"], empty["pages"] = [], []
+check(d.render(page("ALI", empty), "brain").count("Nothing to do.") == 3, "an empty page says so in every group")
+check("12 requests" in html_a, "the footer names the request count")
+check("2031-03-14 08:00 UTC" in html_a, "the data time is shown in UTC, whatever the machine's time zone")
+CSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+check(CSP in html_a and CSP in d.render_index([page("ALI")], "brain", SNAP), "a strict Content-Security-Policy: no script, nothing fetched")
+odd = copy.deepcopy(SNAP)
+odd["requests"] = "<b>12</b>"
+odd["prs"].append({**copy.deepcopy(SNAP["prs"][0]), "number": "<i>7</i>"})
+check("<b>12" not in d.render(page("ALI", odd), "brain") and "&lt;b&gt;12" in d.render(page("ALI", odd), "brain")
+      and "<b>12" not in d.render_index([page("ALI", odd)], "brain", odd), "a snapshot's request count is escaped")
+check("<i>7" not in d.render(page("ALI", odd), "brain") and len(page("ALI", odd)["turn"]) == len(ali["turn"]),
+      "a snapshot's pull request whose number is no integer is left out")
+check("<span class=\"num\">#&lt;x&gt;</span>" in d.row_html({"number": "<x>", "title": "t", "author": "a", "line": "l", "link": None}, ""),
+      "a row's number is escaped")
+sp = copy.deepcopy(SNAP)
+sp["pages"][0]["path"] = "plant/a b#c?d.md"
+check(page("BOB", sp)["pages"][0]["link"] == "https://github.com/o/brain/blob/main/plant/a%20b%23c%3Fd.md", "a page link is URL-encoded")
+mailto = mutate(101, lambda p, s, n: p.update(url="javascript:alert(1)"))
+check('href="javascript' not in d.render(page("ALI", mailto), "brain"), "only https links")
+
+# --- the people map -------------------------------------------------------------------------------
+check(people_problem({}, None) is None and people_problem({"alice": "ALI"}, ["ALI"]) is None, "a people map and maintainers list pass")
+check(people_problem(["alice"], None) is not None and people_problem({"alice": 7}, None) is not None, "a people map that is no mapping of strings fails")
+check(people_problem(None, "ALI") is not None, "maintainers must be a list")
+
+print(f"dashboard_check: {'all passed' if not fails else f'{fails} failed'}")
+sys.exit(1 if fails else 0)
