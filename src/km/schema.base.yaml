@@ -146,6 +146,10 @@ review_by_default:
 # The people map (optional, schema.local.yaml only), for km dashboard: `people: {some-login: AB}` maps
 # a GitHub login to the initials owner and approved_by use; `maintainers: [AB]` names who sees the
 # "Ready to merge" rows (unset: the repository variable KM_MAINTAINERS). A bad value stops km validate.
+# Ticket links (optional, schema.local.yaml only), for km dashboard: `ticket_url:
+# "https://tracker.example/browse/{key}"` and `ticket_prefixes: [ABC]` turn a key such as ABC-123 in a
+# pull request title or in a page's `ticket:` field into a link. Nothing is fetched from the tracker.
+# Set both or neither; a bad value stops km validate.
 
 # Universal defaults — brains EXTEND these in schema.local.yaml (lists are concatenated).
 exempt_files: [CLAUDE.md, README.md, CONVENTIONS.md, SKILL.md]
