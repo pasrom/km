@@ -559,6 +559,77 @@ for url, pre, what in [("http://t.example/{key}", ["ABC"], "not https"), ("https
                        ("https://t.example/{key}", "ABC", "prefixes not a list"), ("https://t.example/{key}{key}", ["ABC"], "{key} twice")]:
     check(ticket_problem(url, pre) is not None, f"ticket settings refused: {what}")
 
+# --- a saved snapshot: what --save never writes is refused by name, a null GitHub may send is not ------
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+
+def cli(snap) -> tuple[int, str]:
+    """km dashboard --snapshot on SNAP: the exit code and what it printed to stderr."""
+    f = Path(tempfile.mkdtemp()) / "snap.json"
+    f.write_text(json.dumps(snap), encoding="utf-8")
+    err, argv = io.StringIO(), sys.argv
+    sys.argv = ["km dashboard", "--as", "ALI", "--snapshot", str(f), "--json"]
+    try:
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = d.main()
+    finally:
+        sys.argv = argv
+    return code, err.getvalue()
+
+
+def at(path):     # set the node at PATH (keys and indexes from the snapshot's top) to a value
+    def put(s, v):
+        node = s
+        for k in path[:-1]:
+            node = node[k]
+        node[path[-1]] = v
+    return put
+
+
+i101 = next(i for i, p in enumerate(SNAP["prs"]) if p["number"] == 101)
+SHAPES = [(("files", "101"), [1, "x", [1], [{"filename": 1}], [{"filename": "a", "previous_filename": 2}]], "files of #101 is not a list of files"),
+          (("runs", "112"), [1, [1], [{"name": 1}], [{"url": []}]], "runs of #112 is not a list of runs"),
+          (("overlap", "101"), [1, "x", [1], [None]], "overlap of #101 is not a list of paths"),
+          (("prs", i101, "author"), ["x", 1, [1]], "#101 author is not an object"),
+          (("prs", i101, "commits"), ["x", [{}]], "#101 commits is not an object"),
+          (("pages", 0, "review_by"), ["nope", "2031-13-01"], "review_by of plant/overdue.md is not a date"),
+          (("notes",), [[1], [None]], "notes is not a list of strings"),
+          (("maintainers",), [[1], [None], [["DAV"]]], "maintainers is not a list of strings"),
+          (("sources",), [[1], ["x"], [None]], "sources is not a list of objects"),
+          (("pages",), [[1], ["x"]], "pages is not a list of objects"),
+          (("default_oid",), [5, [], {}], "default_oid or local_commit is not a string"),
+          (("local_commit",), [5, True], "default_oid or local_commit is not a string")]
+for path, values, why in SHAPES:
+    for v in values:
+        s = copy.deepcopy(SNAP)
+        at(path)(s, v)
+        code, err = cli(s)
+        check(code == 2 and err.count("\n") == 1 and f"({why})" in err, f"{'.'.join(map(str, path))} = {json.dumps(v)}: exit 2, {why} ({code}: {err.strip()})")
+s = copy.deepcopy(SNAP)
+s["files"] = {"1\nfake: line two \x1b[31mred" + "x" * 500: 7}
+code, err = cli(s)
+check(code == 2 and err.count("\n") == 1 and "\x1b" not in err and "\\n" in err and "\\x1b" in err and len(err) < 400,
+      f"the reason escapes control characters in the snapshot's text and is cut: one line ({len(err)} characters)")
+
+
+def with_nulls(node):     # a null before and after every entry of every nodes list, at any depth
+    if isinstance(node, dict):
+        for k, v in node.items():
+            node[k] = [None] + [with_nulls(x) for x in v] + [None] if k == "nodes" and isinstance(v, list) else with_nulls(v)
+    elif isinstance(node, list):
+        return [with_nulls(x) for x in node]
+    return node
+
+
+nulls = copy.deepcopy(SNAP)
+nulls["prs"] = [with_nulls(p) for p in nulls["prs"]]
+check(d.snapshot_problem(nulls) == "", f"null entries in a nodes list pass the snapshot check ({d.snapshot_problem(nulls)})")
+for v, own in (("ALI", True), ("BOB", True), ("DAV", True), ("alice", False)):
+    check(d.build(nulls, v, PEOPLE if own else {}, ["DAV"], own_pages=own) == d.build(SNAP, v, PEOPLE if own else {}, ["DAV"], own_pages=own),
+          f"null entries in nodes lists: the same page as without them ({v})")
+check(cli(nulls)[0] == 0, "a snapshot with null entries in nodes lists renders, exit 0")
+
 # --- the people map -------------------------------------------------------------------------------
 check(people_problem({}, None) is None and people_problem({"alice": "ALI"}, ["ALI"]) is None, "a people map and maintainers list pass")
 check(people_problem(["alice"], None) is not None and people_problem({"alice": 7}, None) is not None, "a people map that is no mapping of strings fails")

@@ -29,8 +29,9 @@ The footer shows the time of the data and the number of requests.
 Read-only: no label, comment, review, push, commit or git config write. The page goes to `dashboard/`
 in the brain's git directory (never tracked) or `--out DIR`. Exit 0 when the page was written (an empty
 page too), 1 on a broken schema.local.yaml, 2 on a usage error (an unknown option, `--as` initials the
-people map lacks, a snapshot that cannot be read), 3 when GitHub could not be read: who is signed in to
-`gh`, or the open pull requests (no page is written then).
+people map lacks, a snapshot that cannot be read or lacks the shapes `--save` writes), 3 when GitHub
+could not be read: who is signed in to `gh`, or the open pull requests (no page is written then). An
+error past the snapshot's check is a bug in km and shows Python's traceback.
 `--json` prints the rows instead. `--snapshot FILE` renders from a saved snapshot (`--save FILE`
 writes one) without any request.
 
@@ -352,11 +353,16 @@ def is_bot(node) -> bool:
     return a.get("__typename") == "Bot" or str(a.get("login") or "").endswith("[bot]")
 
 
+def objs(conn) -> list[dict]:
+    """The entries of a GraphQL connection's nodes that are objects (GitHub types each entry as nullable)."""
+    return [x for x in (conn or {}).get("nodes") or [] if isinstance(x, dict)]
+
+
 def ci_checks(pr: dict) -> list:
     """The check runs of the brain's ci workflow on the head; never the rollup's overall state."""
-    commits = (pr.get("commits") or {}).get("nodes") or [{}]
-    roll = ((commits[-1].get("commit") or {}).get("statusCheckRollup") or {}).get("contexts") or {}
-    return [c for c in roll.get("nodes") or [] if c.get("__typename") == "CheckRun"
+    commits = objs(pr.get("commits")) or [{}]
+    roll = ((commits[-1].get("commit") or {}).get("statusCheckRollup") or {}).get("contexts")
+    return [c for c in objs(roll) if c.get("__typename") == "CheckRun"
             and ((((c.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name")) == CI_WORKFLOW]
 
 
@@ -419,7 +425,7 @@ def approvals(latest: list, author_login: str, who: People) -> tuple[list[str], 
 def facts(pr: dict, snap: dict, who: People) -> dict:
     n = str(pr["number"])
     author = who(login(pr))
-    labels = sorted({str(x.get("name")) for x in (pr.get("labels") or {}).get("nodes") or []})
+    labels = sorted({str(x.get("name")) for x in objs(pr.get("labels"))})
     mergeable = pr.get("mergeable")
     conflict = True if mergeable == "CONFLICTING" else False if mergeable == "MERGEABLE" else None
     files = snap["files"].get(n)
@@ -439,7 +445,7 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     human_open = sorted(d["path"] for d in live_docs if d["level"] == "human" and not d["signed"])
     if docs is None:
         human_open = [NOT_CHECKED]
-    nodes = lambda key: [x for x in (pr.get(key) or {}).get("nodes") or [] if isinstance(x, dict)]
+    nodes = lambda key: objs(pr.get(key))
     timeline = nodes("timelineItems")
     requested = sorted({who(str((r.get("requestedReviewer") or {}).get("login") or
                                 ("team:" + str((r.get("requestedReviewer") or {}).get("slug") or "")))) for r in nodes("reviewRequests")})
@@ -455,15 +461,15 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     changes = sorted({who(login(r)) for r in latest if r.get("state") == "CHANGES_REQUESTED"} - {author})
     threads, said = [], []          # said: (who, when) of every non-bot comment, review and review comment
     for th in nodes("reviewThreads"):
-        first = ((th.get("first") or {}).get("nodes") or [{}])[0]
-        last = ((th.get("last") or {}).get("nodes") or [{}])[-1]
+        first = (objs(th.get("first")) or [{}])[0]
+        last = (objs(th.get("last")) or [{}])[-1]
         threads.append({"resolved": bool(th.get("isResolved")), "first": who(login(first)), "last": who(login(last)),
                         "url": first.get("url") or pr.get("url")})
         said += [(who(login(x)), t(x.get("createdAt"))) for x in (first, last) if isinstance(x, dict) and not is_bot(x)]
     open_threads = [x for x in threads if not x["resolved"] and x["last"] != author]
     comments = nodes("comments")
     commenters = sorted({who(login(c)) for c in comments if not is_bot(c)} - {author, ""})
-    commit = (((pr.get("commits") or {}).get("nodes") or [{}])[-1].get("commit") or {})
+    commit = ((objs(pr.get("commits")) or [{}])[-1].get("commit") or {})
     pushes = [t(commit.get("committedDate"))]
     pushes += [t(e.get("createdAt")) for e in timeline if e.get("__typename") == "HeadRefForcePushedEvent" and not is_bot(e)]
     last_push = max(filter(None, pushes), default=None)
@@ -511,7 +517,7 @@ def label_counts(pr, labels) -> tuple[bool, str]:
     through an app (`km ready` reads that from the REST events, this page from GraphQL actors only)."""
     if READY not in labels:
         return False, "no label"
-    events = [e for e in (pr.get("timelineItems") or {}).get("nodes") or []
+    events = [e for e in objs(pr.get("timelineItems"))
               if e.get("__typename") in ("LabeledEvent", "UnlabeledEvent") and (e.get("label") or {}).get("name") == READY]
     if not events or events[-1].get("__typename") != "LabeledEvent":
         return False, "who applied the label could not be read"
@@ -745,6 +751,103 @@ def run_day(snap: dict, now: dt.datetime) -> dt.date:
         return now.astimezone().date()
 
 
+SNAPSHOT_TYPES = {"repo": str, "now": str, "default_branch": str, "prs": list, "files": dict, "docs": dict, "runs": dict,
+                  "overlap": dict, "notes": list, "requests": int}
+SNAPSHOT_OPTIONAL = {"sources": list, "maintainers": list, "viewer_login": str, "pages": list, "today": str}
+
+
+def snapshot_problem(snap) -> str:
+    """Why SNAP is not a snapshot `--save` wrote, by its top level ('' when it looks like one)."""
+    if not isinstance(snap, dict):
+        return "not a JSON object"
+    for k, want in SNAPSHOT_TYPES.items():
+        if k not in snap:
+            return f"{k} is missing"
+        if not isinstance(snap[k], want) or isinstance(snap[k], bool):
+            return f"{k} is not {want.__name__}"
+    for k, want in SNAPSHOT_OPTIONAL.items():
+        if snap.get(k) is not None and not isinstance(snap[k], want):
+            return f"{k} is not {want.__name__}"
+    if t(snap["now"]) is None or t(snap["now"]).tzinfo is None:
+        return "now is not a time"
+    return nested_problem(snap)
+
+
+# a pull request as QUERY gives it: these keys hold an object, these a string (each may be null)
+PR_OBJECTS = {"author", "actor", "requestedReviewer", "label", "commit", "statusCheckRollup", "contexts", "checkSuite",
+              "workflowRun", "workflow", "labels", "reviewRequests", "latestReviews", "reviews", "reviewThreads",
+              "first", "last", "comments", "commits", "timelineItems"}
+PR_STRINGS = {"title", "url", "body", "createdAt", "submittedAt", "committedDate", "login", "slug", "name", "state",
+              "conclusion", "status", "__typename", "mergeable", "baseRefName", "headRefOid", "detailsUrl",
+              "authorAssociation", "oid"}
+PR_TIMES = {"createdAt", "submittedAt", "committedDate"}     # a time GitHub gives carries its offset
+
+
+def nested_problem(snap: dict) -> str:
+    """Why SNAP's nested data does not have the shapes `--save` writes ('' when it has). With this check
+    passed, an error while building the page is a bug in km, not in the snapshot."""
+    def strs(x, nullable=True) -> bool:
+        return (nullable and x is None) or isinstance(x, list) and all(isinstance(y, str) for y in x)
+
+    def dicts(x, nulls=False) -> bool:
+        return isinstance(x, list) and all(isinstance(y, dict) or (nulls and y is None) for y in x)
+
+    def text(d: dict, *keys: str) -> bool:
+        return all(d.get(k) is None or isinstance(d[k], str) for k in keys)
+
+    for k in ("notes", "maintainers"):
+        if not strs(snap.get(k)):
+            return f"{k} is not a list of strings"
+    for k in ("sources", "pages"):
+        if snap.get(k) is not None and not dicts(snap[k]):
+            return f"{k} is not a list of objects"
+    if not text(snap, "default_oid", "local_commit"):
+        return "default_oid or local_commit is not a string"
+    for n, v in snap["files"].items():
+        if v is not None and not (dicts(v) and all(isinstance(f.get("filename"), str) and text(f, "previous_filename") for f in v)):
+            return f"files of #{n} is not a list of files"
+    for n, v in snap["docs"].items():
+        if v is not None and not (dicts(v) and all(isinstance(x.get("path"), str) and {"level", "signed"} <= x.keys()
+                                                    and strs(x.get("owners")) for x in v)):
+            return f"docs of #{n} is not a list of docs"
+    for n, v in snap["runs"].items():
+        if v is not None and not (dicts(v) and all(text(r, "name", "url") for r in v)):
+            return f"runs of #{n} is not a list of runs"
+    for n, v in snap["overlap"].items():
+        if not strs(v):
+            return f"overlap of #{n} is not a list of paths"
+    for x in snap.get("pages") or []:
+        if not (isinstance(x.get("path"), str) and strs(x.get("owners", []), False) and text(x, "title", "ticket", "review_by")):
+            return "pages holds a page that is not one"
+        try:
+            x.get("review_by") and dt.date.fromisoformat(x["review_by"])
+        except ValueError:
+            return f"review_by of {x['path']} is not a date"
+    if not dicts(snap["prs"]):
+        return "prs holds an entry that is no object"
+    for pr in snap["prs"]:
+        todo = [("", pr)]
+        while todo:
+            where, node = todo.pop()
+            for k, v in node.items():
+                at = where + k
+                if v is None:
+                    continue
+                if k == "nodes":     # GitHub types each entry as nullable; the page skips a null one
+                    if not dicts(v, nulls=True):
+                        return f"#{pr.get('number')} {at} is not a list of objects"
+                    todo += [(f"{at}.{j}.", y) for j, y in enumerate(v) if y is not None]
+                elif k in PR_OBJECTS:
+                    if not isinstance(v, dict):
+                        return f"#{pr.get('number')} {at} is not an object"
+                    todo.append((at + ".", v))
+                elif k in PR_STRINGS and not isinstance(v, str):
+                    return f"#{pr.get('number')} {at} is not a string"
+                elif k in PR_TIMES and (when := t(v)) and when.tzinfo is None:
+                    return f"#{pr.get('number')} {at} is a time without its offset"
+    return ""
+
+
 def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pages: bool = True,
           known: set[str] | None = None, tickets: Tickets | None = None, roster: bool | None = None) -> dict:
     """The rows of one viewer's page, from a snapshot. OWN_PAGES: whether the viewer's initials are known
@@ -972,6 +1075,16 @@ def open_file(path: Path) -> None:
         subprocess.run(["xdg-open", str(path)], check=False)
 
 
+def bad_snapshot(path: str, why: str) -> int:
+    """A --snapshot that is not one --save wrote: one line, exit 2 (a usage error), no page. WHY may echo
+    the snapshot's text: a character that is not printable is shown escaped, and WHY is cut at 200 characters."""
+    one = lambda x: "".join(c if c.isprintable() else ascii(c)[1:-1] for c in x)
+    why = one(why)
+    why = why if len(why) <= 200 else why[:200] + "..."
+    print(f"km dashboard: --snapshot {one(path)}: not a snapshot km dashboard --save wrote ({why})", file=sys.stderr)
+    return 2
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="km dashboard", allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                  epilog="Rules: " + RULES, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1001,10 +1114,10 @@ def main() -> int:
     if a.snapshot:
         try:
             snap = json.loads(Path(a.snapshot).read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            snap = None
-        if not isinstance(snap, dict) or not all(k in snap for k in ("repo", "now", "default_branch", "prs", "files", "docs", "runs", "overlap", "notes", "requests")):
-            ap.error(f"--snapshot {a.snapshot}: not a snapshot km dashboard --save wrote")
+        except (OSError, ValueError, RecursionError):     # RecursionError: nested too deeply to decode
+            return bad_snapshot(a.snapshot, "not a readable JSON file")
+        if why := snapshot_problem(snap):
+            return bad_snapshot(a.snapshot, why)
         snap["sources"] = list(snap.get("sources") or []) + extra
     else:
         up = find_upstream(root, offline=True)
@@ -1047,21 +1160,21 @@ def main() -> int:
             viewers = [(me, False)]
     known = set(people_map().values()) or None
     tickets = Tickets(SCHEMA.get("ticket_url"), SCHEMA.get("ticket_prefixes"))
+    # a saved snapshot was checked down to the shapes `--save` writes: an error from here on is a bug in km
     pages = [build(snap, v, people, maintainers, own, known, tickets, roster=bool(people_map())) for v, own in viewers]
+    brain = snap["repo"].split("/")[-1]
+    html_of = {} if a.json else {file_name(p["viewer"]): render(p, brain) for p in pages}
+    if a.all and not a.json:
+        html_of["index.html"] = render_index(pages, brain, snap)
     if a.json:
         print(json.dumps(pages if a.all else pages[0], indent=1, sort_keys=True))
         return 0
     out = Path(a.out) if a.out else git_path(root, "dashboard")
     out.mkdir(parents=True, exist_ok=True)
-    brain = snap["repo"].split("/")[-1]
     written = []
-    for p in pages:
-        f = out / file_name(p["viewer"])
-        f.write_text(render(p, brain), encoding="utf-8")
-        written.append(f)
-    if a.all:
-        f = out / "index.html"
-        f.write_text(render_index(pages, brain, snap), encoding="utf-8")
+    for name, text in html_of.items():
+        f = out / name
+        f.write_text(text, encoding="utf-8")
         written.append(f)
     for f in written:
         print(f)
@@ -1101,8 +1214,8 @@ From <source>: rows from a file another tool wrote (km reads, runs nothing), one
   lacks is no one's initials (counted as unknown), and initials are no viewer's known by login only;
   none where CI is set
 Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option or
-  --as, a snapshot that cannot be read), 3 GitHub could not be read (who is signed in, or the open
-  pull requests): no page
+  --as, a snapshot that cannot be read or lacks the shapes --save writes), 3 GitHub could not be read
+  (who is signed in, or the open pull requests): no page; a traceback is a bug in km
 """
 
 if __name__ == "__main__":

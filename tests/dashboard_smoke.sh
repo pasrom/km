@@ -48,11 +48,56 @@ out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$FIX" --out "$T/out" 2>
 grep -q "what waits for ALI" "$T/out/ALI.html" && grep -q "12 requests" "$T/out/ALI.html" \
   && ok "the page names the viewer and the snapshot's request count" || no "page header and footer"
 printf '{"broken' > "$T/broken.json"; printf '[]' > "$T/list.json"
-for f in broken.json list.json missing.json; do
+kmpy - "$FIX" "$T" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+def put(name, snap):
+    open(f"{sys.argv[2]}/{name}", "w").write(snap if isinstance(snap, str) else json.dumps(snap))
+put("deep.json", "[" * 100000 + "]" * 100000)
+put("deepobj.json", '{"a":' * 20000 + "1" + "}" * 20000)
+put("nokey.json", {k: v for k, v in s.items() if k != "overlap"})
+put("now.json", {**s, "now": "x"})
+put("files.json", {**s, "files": []})
+put("prs.json", {**s, "prs": {}})
+put("count.json", {**s, "requests": "12"})
+put("deeper.json", {**s, "docs": {k: 7 for k in s["docs"]}})
+put("labels.json", {**s, "prs": [{**p, "labels": {"nodes": 5}} for p in s["prs"]]})
+put("bool.json", {**s, "requests": True})
+put("maint.json", {**s, "maintainers": "DAV"})
+put("naive.json", {**s, "now": s["now"][:19]})
+put("title.json", {**s, "prs": [{**s["prs"][0], "title": ["x"]}] + s["prs"][1:]})
+put("prnull.json", {**s, "prs": s["prs"] + [None]})
+put("when.json", {**s, "prs": [{**s["prs"][0], "createdAt": "2031-03-05T10:00:00"}] + s["prs"][1:]})
+put("owners.json", {**s, "pages": [{"path": "a.md", "owners": None}]})
+PY
+for f in broken.json:"not a readable JSON file" list.json:"not a JSON object" missing.json:"not a readable JSON file" \
+         deep.json:"not a readable JSON file" deepobj.json:"not a readable JSON file" nokey.json:"overlap is missing" \
+         now.json:"now is not a time" files.json:"files is not dict" prs.json:"prs is not list" count.json:"requests is not int" \
+         deeper.json:"docs of #101 is not a list of docs" labels.json:"#101 labels.nodes is not a list of objects" \
+         bool.json:"requests is not int" maint.json:"maintainers is not list" naive.json:"now is not a time" \
+         title.json:"#101 title is not a string" prnull.json:"prs holds an entry that is no object" \
+         when.json:"#101 createdAt is a time without its offset" owners.json:"pages holds a page that is not one"; do
+  why="${f#*:}"; f="${f%%:*}"
   out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$T/$f" --out "$T/nosnap" 2>&1); code=$?
-  [ "$code" = 2 ] && out_has "not a snapshot" && ! out_has "Traceback" && ! [ -e "$T/nosnap" ] \
-    && ok "a snapshot that cannot be read ($f) is a usage error, exit 2" || { echo "$out"; no "bad snapshot $f ($code)"; }
+  [ "$code" = 2 ] && out_has "not a snapshot km dashboard --save wrote ($why)" && [ "$(grep -c . <<< "$out")" = 1 ] \
+    && ! out_has "Traceback" && ! [ -e "$T/nosnap" ] \
+    && ok "a snapshot that cannot be read ($f: $why) is a usage error, exit 2" || { echo "$out"; no "bad snapshot $f ($code)"; }
 done
+out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$T/labels.json" --json 2>&1); code=$?
+[ "$code" = 2 ] && out_has "labels.nodes is not a list of objects" && ! out_has "Traceback" && ok "... with --json too" || { echo "$out"; no "bad snapshot --json ($code)"; }
+# a snapshot that fits and a bug in a rule: the traceback, never "not a snapshot" (exit 1 from Python, not 2)
+out=$(cd "$T/brain" && kmpy - "$FIX" 2>&1 <<'PY'
+import sys
+from km import dashboard as d
+def boom(*a, **k):
+    raise TypeError("a bug in a rule")
+d.author_matches = boom
+sys.argv = ["km dashboard", "--as", "ALI", "--snapshot", sys.argv[1], "--json"]
+sys.exit(d.main())
+PY
+); code=$?
+[ "$code" != 0 ] && [ "$code" != 2 ] && out_has "Traceback" && out_has "a bug in a rule" && ! out_has "not a snapshot" \
+  && ok "a bug in a rule shows its traceback, not a bad snapshot ($code)" || { echo "$out"; no "rule bug on a good snapshot ($code)"; }
 out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$FIX" --json 2>&1)
 out_has '"id": "A1"' && ! [ -f "$T/brain/ALI.html" ] && ok "--json prints the rows and writes no page" || no "--json"
 (cd "$T/brain" && km dashboard --as ALI --snapshot "$FIX" >/dev/null 2>&1)
