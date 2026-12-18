@@ -1,0 +1,16 @@
+{
+ "km_rows": 1,
+ "source": "tracker",
+ "generated_at": "2031-03-14T07:00:00Z",
+ "complete": true,
+ "rows": [
+  {"id": "ABC-7:waits", "for": "BOB", "group": "waiting", "line": "ABC-7 waits for a part", "since": "2031-03-12T09:00:00Z"},
+  {"id": "ABC-1:done", "for": "bob", "group": "turn", "line": "ABC-1 is done, its pull request is still open",
+   "todo": "Merge or close the pull request.", "link": "https://tracker.example/browse/ABC-1", "since": "2031-03-10", "pr": 108},
+  {"id": "ABC-1:done", "for": "bob", "group": "turn", "line": "the same row again", "since": "2031-03-11"},
+  {"id": "ABC-9:note", "for": "BOB", "group": "info", "line": "ABC-9 has a new attachment", "link": "javascript:alert(1)", "since": "2031-03-13"},
+  {"id": "ABC-4:old", "for": "BOB", "group": "turn", "line": "ABC-4 is overdue", "todo": "Run `km sync` <b>now</b>", "since": "2031-03-01", "pr": 999},
+  {"id": "ABC-5:x", "for": "zed", "group": "turn", "line": "for someone the map does not know", "since": "2031-03-10"},
+  {"id": "ABC-6:y", "for": "ALI", "group": "info", "line": "<script>alert(1)</script>", "since": "2031-03-10"}
+ ]
+}

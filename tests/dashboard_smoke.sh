@@ -3,10 +3,12 @@
 # the command against a stand-in gh: a page from a snapshot, the default place for it (in the git
 # directory, never tracked), exit 2 and no page when the pull requests cannot be read, and a read
 # where every request but the pull request list fails: rows marked "not checked", the request count
-# in the footer, only reads.
+# in the footer, only reads; rows files (--rows and the drop folder, kept in a saved snapshot) and
+# ticket links.
 # Run:  bash tests/dashboard_smoke.sh
 set -u
 source "$(dirname "$0")/lib.sh"
+unset CI    # set on a CI runner, where km dashboard reads no rows files; one case below sets it
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 FIX="$REPO/tests/fixtures/dashboard/brain.json"
@@ -86,6 +88,61 @@ PY
 out=$(cd "$T/brain" && FAKE="$T/fake2" PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/out4" 2>&1); code=$?
 [ "$code" = 0 ] && [ "$(grep -c 'actions/runs' "$T/fake2/calls")" = 1 ] && grep -q "head_sha=$(printf '%040x' 110)" "$T/fake2/calls" \
   && ok "drafts use none of the workflow-run lookups" || { echo "$out"; no "drafts and run lookups ($code)"; }
+echo "== rows from other tools"
+ROWS="$REPO/tests/fixtures/dashboard/tracker.json"
+out=$(cd "$T/brain" && km dashboard --as BOB --snapshot "$FIX" --rows "$ROWS" --out "$T/rows" 2>&1); code=$?
+[ "$code" = 0 ] && grep -q "From tracker" "$T/rows/BOB.html" && grep -q "ABC-7 waits for a part" "$T/rows/BOB.html" \
+  && ok "--rows FILE: a labelled section with the source's rows" || { echo "$out"; no "--rows ($code)"; }
+out=$(cd "$T/brain" && CI=true km dashboard --as BOB --snapshot "$FIX" --rows "$ROWS" --out "$T/rows-ci" 2>&1); code=$?
+[ "$code" = 0 ] && ! grep -q "From tracker" "$T/rows-ci/BOB.html" && grep -q "rows files from other tools are not read where CI is set" "$T/rows-ci/BOB.html" \
+  && ok "with CI set, no rows file is read and a note says so" || { echo "$out"; no "rows under CI ($code)"; }
+out=$(cd "$T/brain" && km dashboard --as BOB --snapshot "$FIX" --rows "$ROWS" --json 2>&1)
+out_has '"origin": "source:tracker"' && out_has '"origin": "km"' && ok "--json tags each row with its origin" || no "--json origin"
+printf '{not json' > "$T/bad.json"
+out=$(cd "$T/brain" && km dashboard --as BOB --snapshot "$FIX" --rows "$T/bad.json" --rows "$T/missing.json" --out "$T/rows2" 2>&1); code=$?
+[ "$code" = 0 ] && grep -q "Not checked: not valid JSON (bad.json)" "$T/rows2/BOB.html" && grep -q "Not checked: the file could not be read (missing.json)" "$T/rows2/BOB.html" \
+  && ok "a broken or missing rows file: not checked with the reason, the page is still written" || { echo "$out"; no "broken rows ($code)"; }
+mkdir -p "$T/brain/.git/km-dashboard-rows"
+kmpy - "$T/brain/.git/km-dashboard-rows/tracker.json" <<'PY'
+import datetime as dt, json, sys
+now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"km_rows": 1, "source": "tracker", "generated_at": now, "complete": True,
+           "rows": [{"id": "ABC-2", "for": "alice", "group": "turn", "line": "ABC-2 waits for your answer", "since": now}]},
+          open(sys.argv[1], "w"))
+PY
+rm -f "$T/fake/calls"
+out=$(cd "$T/brain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/drop" --save "$T/saved.json" 2>&1); code=$?
+[ "$code" = 0 ] && grep -q "ABC-2 waits for your answer" "$T/drop/ALI.html" && [ -z "$(git -C "$T/brain" status --porcelain)" ] \
+  && ok "the drop folder in the git directory is read on a live run, nothing in the work tree" || { echo "$out"; no "drop folder ($code)"; }
+! grep -q "tracker" "$T/fake/calls" && ok "a rows file adds no request" || no "rows file requests"
+rm "$T/brain/.git/km-dashboard-rows/tracker.json"
+out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$T/saved.json" --out "$T/drop2" 2>&1); code=$?
+[ "$code" = 0 ] && grep -q "ABC-2 waits for your answer" "$T/drop2/ALI.html" && cmp -s "$T/drop/ALI.html" "$T/drop2/ALI.html" \
+  && ok "the snapshot keeps the rows: the same page again without the file" || { echo "$out"; no "rows in snapshot ($code)"; }
+out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$FIX" --out "$T/drop3" 2>&1)
+! grep -q "From " "$T/drop3/ALI.html" && ok "no rows, no source section" || no "no rows"
+
+echo "== ticket links"
+git init -q "$T/tk"
+printf 'ticket_url: "https://tracker.example/browse/{key}"\nticket_prefixes: [ABC]\n' > "$T/tk/schema.local.yaml"
+out=$(cd "$T/tk" && km validate 2>&1); code=$?
+[ "$code" = 0 ] && ok "km validate accepts ticket links" || { echo "$out"; no "validate ticket links ($code)"; }
+kmpy - "$FIX" "$T/tk-snap.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+next(p for p in s["prs"] if p["number"] == 101)["title"] = "ABC-77: Pump curve note"
+json.dump(s, open(sys.argv[2], "w"))
+PY
+out=$(cd "$T/tk" && km dashboard --as ALI --snapshot "$T/tk-snap.json" --out "$T/tkout" 2>&1); code=$?
+[ "$code" = 0 ] && grep -q 'href="https://tracker.example/browse/ABC-77">ABC-77<' "$T/tkout/ALI.html" \
+  && ok "a key in a pull request title links to the ticket" || { echo "$out"; no "ticket link ($code)"; }
+printf 'ticket_url: "http://tracker.example/{key}"\nticket_prefixes: [ABC]\n' > "$T/tk/schema.local.yaml"
+out=$(cd "$T/tk" && km validate 2>&1); code=$?
+[ "$code" != 0 ] && out_has "ticket_url must be an https address" && ok "km validate refuses a ticket template that is not https" || { echo "$out"; no "validate bad ticket ($code)"; }
+printf 'ticket_url: "https://tracker.example/{key}"\nticket_prefixes: "ABC"\n' > "$T/tk/schema.local.yaml"
+out=$(cd "$T/tk" && km dashboard --as ALI --snapshot "$FIX" --out "$T/tkbad" 2>&1); code=$?
+[ "$code" = 1 ] && out_has "ticket_prefixes must be a list" && ! [ -e "$T/tkbad" ] && ok "km dashboard stops on bad ticket settings" || { echo "$out"; no "dashboard bad ticket ($code)"; }
+
 echo "== the people map"
 git init -q "$T/team"
 printf 'people:\n  alice: ALI\n  bob: BOB\n  carol: CAR\n  dave: DAV\nmaintainers: [DAV]\n' > "$T/team/schema.local.yaml"
