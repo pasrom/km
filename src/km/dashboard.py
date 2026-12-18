@@ -9,10 +9,14 @@ no language model, so the same data gives the same page.
 Identity: GitHub knows logins, frontmatter knows initials. The optional `people:` map in
 schema.local.yaml (login -> initials) joins them; without it the page is for the login `gh` is signed
 in as, with `--as INITIALS` (or the git config `km.initials`) for the "Your pages" group, and other
-people are shown by login. `maintainers:` (initials) in schema.local.yaml, else the repository
-variable KM_MAINTAINERS (logins), says who sees the "Ready to merge" rows. An approval on GitHub names initials
-for `km approve --by` (A7) only from a login in the people map; without a map, one from an owner,
-member or collaborator counts but names no initials; any other approver is shown as @login.
+people are shown by login. Every rule compares and every row names a person by the initials the map
+gives their login, else as @login, with or without a map: a login never reads or counts as someone's
+initials, and a viewer known by login only owns no pages. Logins compare in any case, as on GitHub (a
+login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
+viewer with those initials; without it, the repository variable KM_MAINTAINERS (logins): only the
+person the map makes of such a login, or the signed-in login itself in any case. An approval on GitHub
+names initials for `km approve --by` (A7) only from a login in the people map; without a map, one from
+an owner, member or collaborator counts but names no initials; any other approver is shown as @login.
 
 Data, all reads, each loop with a fixed upper bound and no `--paginate` or polling:
   - open pull requests: one GraphQL query per PAGE pull requests, at most MAX_PAGES pages;
@@ -293,6 +297,7 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
             "prs": open_prs, "files": {str(k): v for k, v in files.items()},
             "docs": {str(k): v for k, v in docs.items()}, "runs": {str(k): v for k, v in runs.items()},
             "overlap": {str(k): v for k, v in overlap.items()}, "maintainers": sorted(map(str, maintainers)),
+            "maintainers_kind": "initials" if isinstance(SCHEMA.get("maintainers"), list) else "logins",
             "pages": local_pages(), "local_commit": git("rev-parse", "-q", "--verify", "HEAD", cwd=root).stdout.strip(),
             "requests": api.count, "notes": notes}
 
@@ -384,16 +389,24 @@ def ci_state(pr: dict, runs: list | None) -> tuple[str, str]:
 
 
 class People:
-    """Logins to initials (the people map); a login without an entry is shown as itself.
+    """Logins to initials (the people map; a login matches its entry in any case). A login without an
+    entry is @login, never initials (see __call__).
     ROSTER: whether schema.local.yaml has a people map (default: whether MAPPING is not empty); a map
     that holds only the viewer's own `--as` or `km.initials` is no roster."""
 
     def __init__(self, mapping: dict[str, str], roster: bool | None = None):
         self.map = {str(k).lower(): str(v) for k, v in mapping.items()}
         self.roster = bool(self.map) if roster is None else roster
+        self.spelling: dict[str, str] = {}     # a login the map lacks, in lower case -> as first seen
 
     def __call__(self, who: str) -> str:
-        return self.map.get(who.lower(), who) if who else ""
+        """A person as the rules compare them and a line names them: the initials the map gives a login,
+        else "@" + the login, with or without a map (so it never equals someone's initials); GitHub logins
+        compare in any case, so a login is spelled as this People first saw it. A team request
+        ("team:slug") and "" as they are."""
+        if not who or who.startswith("team:"):
+            return who
+        return self.map.get(who.lower()) or "@" + self.spelling.setdefault(who.lower(), who)
 
     def initials(self, who: str) -> str | None:
         """The initials the people map gives a login; None for a login it lacks (never the login itself)."""
@@ -608,10 +621,10 @@ def a7(f: dict, url: str) -> dict:
     an approver the people map lacks is shown as @login and gets no `--by`."""
     counted, other = f["approved_by_reviewer"], f["approved_not_counted"]
     extra = f" ({', '.join(other)} approved too, not in the people map: no sign-off)" if other else ""
-    named = [x for x in counted if not x.startswith("@")]
+    with_initials = [x for x in counted if not x.startswith("@")]
     owns = lambda who, p: who in f["doc_owners"].get(p, [])
-    if named:
-        by = next((x for x in named if any(owns(x, p) for p in f["human_open"])), named[0])
+    if with_initials:
+        by = next((x for x in with_initials if any(owns(x, p) for p in f["human_open"])), with_initials[0])
         doc = next((p for p in f["human_open"] if owns(by, p)), f["human_open"][0])
         return sig("A7", f"{', '.join(counted)} approved; the sign-off is not in the page yet{extra}",
                    f"Ask Claude: `km approve {doc} --by {by}`, commit it on its own, push.", url)
@@ -753,7 +766,8 @@ def run_day(snap: dict, now: dt.datetime) -> dt.date:
 
 SNAPSHOT_TYPES = {"repo": str, "now": str, "default_branch": str, "prs": list, "files": dict, "docs": dict, "runs": dict,
                   "overlap": dict, "notes": list, "requests": int}
-SNAPSHOT_OPTIONAL = {"sources": list, "maintainers": list, "viewer_login": str, "pages": list, "today": str}
+SNAPSHOT_OPTIONAL = {"sources": list, "maintainers": list, "maintainers_kind": str, "viewer_login": str, "pages": list,
+                     "today": str}
 
 
 def snapshot_problem(snap) -> str:
@@ -770,6 +784,8 @@ def snapshot_problem(snap) -> str:
             return f"{k} is not {want.__name__}"
     if t(snap["now"]) is None or t(snap["now"]).tzinfo is None:
         return "now is not a time"
+    if snap.get("maintainers_kind") not in (None, "initials", "logins"):
+        return "maintainers_kind is neither initials nor logins"
     return nested_problem(snap)
 
 
@@ -849,17 +865,21 @@ def nested_problem(snap: dict) -> str:
 
 
 def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pages: bool = True,
-          known: set[str] | None = None, tickets: Tickets | None = None, roster: bool | None = None) -> dict:
+          known: set[str] | None = None, tickets: Tickets | None = None, roster: bool | None = None,
+          maintainer_logins: bool = False) -> dict:
     """The rows of one viewer's page, from a snapshot. OWN_PAGES: whether the viewer's initials are known
     (else "Your pages" is not checked). KNOWN: the people map's initials, to count source rows for
     nobody it knows (None: not counted). TICKETS: the ticket links, if the schema sets them. ROSTER:
-    whether schema.local.yaml has a people map (see People; default: whether PEOPLE is not empty)."""
+    whether schema.local.yaml has a people map (see People; default: whether PEOPLE is not empty).
+    MAINTAINERS: initials (`maintainers:` in the schema), which only a viewer with initials can be, or
+    with MAINTAINER_LOGINS logins (KM_MAINTAINERS), each the person the people map makes of it."""
     who = People(people, roster)
     tickets = tickets or Tickets(None, None)
     now = t(snap["now"])
     facts_all = [facts(p, snap, who) for p in snap["prs"] if isinstance(p, dict) and type(p.get("number")) is int]
-    is_maint = viewer in {who(m) for m in maintainers}
-    rows = [r for f in facts_all if (r := pr_rows(f, viewer, is_maint, now))]
+    me = viewer if own_pages else who(viewer)     # a viewer known by login only, as the rules compare them
+    is_maint = me in {who(m) for m in maintainers} if maintainer_logins else own_pages and viewer in maintainers
+    rows = [r for f in facts_all if (r := pr_rows(f, me, is_maint, now))]
     for r in rows:
         r["tickets"] = tickets(r["title"])
     order = {"M1": 0, "M2": 0, "M3": 0, "R1": 1, "R2": 1}
@@ -868,7 +888,7 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
     wait = sorted((r for r in rows if r["group"] == "wait"), key=lambda r: (-(r["age_days"] or 0), r["number"]))
     drafts = []
     for f in facts_all:
-        if f["draft"] and f["author"] == viewer:
+        if f["draft"] and f["author"] == me:
             chips = (["conflict"] if f["conflict"] else []) + (["check failed"] if f["ci"] == "fail" else [])
             drafts.append({"origin": "km", "number": f["number"], "title": f["title"], "link": f["url"],
                            "age_days": days(now, f["created"]), "also": chips})
@@ -1143,6 +1163,8 @@ def main() -> int:
     if in_ci:
         snap = {**snap, "notes": list(snap["notes"]) + ["rows files from other tools are not read where CI is set"]}
     maintainers = snap.get("maintainers") or []
+    # initials from the schema, else logins from KM_MAINTAINERS; a snapshot without the kind: as collect decides it now
+    by_login = (snap.get("maintainers_kind") or ("initials" if isinstance(SCHEMA.get("maintainers"), list) else "logins")) == "logins"
     if a.all:
         viewers = [(v, True) for v in sorted(set(people.values()))]
     elif a.as_ and a.as_ in people.values():
@@ -1151,8 +1173,8 @@ def main() -> int:
         me = snap.get("viewer_login") or ""
         if not me:
             ap.error("the snapshot names no viewer: give --as INITIALS with a people map")
-        if People(people)(me) != me:
-            viewers = [(People(people)(me), True)]
+        if ini := People(people).initials(me):
+            viewers = [(ini, True)]
         elif initials:
             people = {**people, me: initials}
             viewers = [(initials, True)]
@@ -1161,7 +1183,8 @@ def main() -> int:
     known = set(people_map().values()) or None
     tickets = Tickets(SCHEMA.get("ticket_url"), SCHEMA.get("ticket_prefixes"))
     # a saved snapshot was checked down to the shapes `--save` writes: an error from here on is a bug in km
-    pages = [build(snap, v, people, maintainers, own, known, tickets, roster=bool(people_map())) for v, own in viewers]
+    pages = [build(snap, v, people, maintainers, own, known, tickets, roster=bool(people_map()), maintainer_logins=by_login)
+             for v, own in viewers]
     brain = snap["repo"].split("/")[-1]
     html_of = {} if a.json else {file_name(p["viewer"]): render(p, brain) for p in pages}
     if a.all and not a.json:
