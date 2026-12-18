@@ -120,6 +120,15 @@ grep -q "#110" "$T/out3/ALI.html" && grep -q "files not checked" "$T/out3/ALI.ht
 n=$(grep -c . "$T/fake/calls")
 grep -q "$n requests" "$T/out3/ALI.html" && ok "the footer counts every request ($n)" || no "request count ($n calls)"
 ! grep -qiE -- "--paginate|--method|-X |mutation" "$T/fake/calls" && ok "only reads, no --paginate" || no "a write or --paginate"
+for tz in AAA-14:14 BBB12:-12; do     # POSIX time zones UTC+14 and UTC-12: one of them is on another date than UTC at any hour
+  h="${tz#*:}"; tz="${tz%%:*}"
+  out=$(cd "$T/brain" && TZ="$tz" PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/out-tz" --save "$T/tz.json" 2>&1); code=$?
+  [ "$code" = 0 ] && kmpy - "$T/tz.json" "$h" <<'PY' && ok "a live run keeps its local date in the snapshot (TZ=$tz)" || { echo "$out"; no "today of a live run (TZ=$tz, $code)"; }
+import datetime as dt, json, sys
+s = json.load(open(sys.argv[1]))
+sys.exit(s["today"] != (dt.datetime.fromisoformat(s["now"]) + dt.timedelta(hours=int(sys.argv[2]))).date().isoformat())
+PY
+done
 mkdir -p "$T/fake2"
 kmpy - "$FIX" "$T/fake2/prs.json" <<'PY'
 import copy, json, sys
