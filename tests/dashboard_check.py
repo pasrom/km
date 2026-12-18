@@ -56,7 +56,8 @@ expect = [("ALI", 101, "A1"), ("ALI", 102, "A2"), ("ALI", 103, "A3"), ("ALI", 10
           ("ALI", 111, "W2"), ("ALI", 112, "W3"), ("ALI", 114, "R1"), ("BOB", 108, "R1"), ("BOB", 115, "R2"),
           ("BOB", 114, "R3"), ("BOB", 103, "W4"), ("DAV", 111, "M1"), ("DAV", 112, "M2"), ("DAV", 119, "M2"),
           ("ALI", 116, "A3"), ("ALI", 117, "W1"), ("ALI", 119, "A9"), ("BOB", 123, "W5"), ("ALI", 123, "A4"),
-          ("ALI", 126, "W2"), ("DAV", 126, "M3")]
+          ("ALI", 126, "W2"), ("DAV", 126, "M3"), ("ALI", 129, "A7"), ("ALI", 130, "W1"), ("BOB", 130, "R1"),
+          ("ALI", 131, "A7")]
 for viewer, n, sid in expect:
     got = rid(viewer, n)
     check(got == sid, f"#{n} for {viewer}: {sid} (got {got})")
@@ -123,10 +124,49 @@ gone("ALI", 106, "A6", lambda p, s, n: s["docs"][n][0].update(signed=True), "an 
 gone("ALI", 106, "A6", lambda p, s, n: p["reviewRequests"]["nodes"].append({"requestedReviewer": {"__typename": "User", "login": "bob"}}), "nobody asked")
 gone("ALI", 107, "A7", lambda p, s, n: p["latestReviews"]["nodes"][0].update(state="COMMENTED"), "a reviewer's approval")
 
-# --- A7 counts only approvals from the people map ---------------------------------------------------
+# --- A7: an approval of the current head, on a page in review the approver owns -------------------------
+PR107 = "Ask Claude: `/km pr 107` (records the sign-off after checking the approval covers the current text). "
 r = row("ALI", 107)
-check(r["todo"] == "Ask Claude: `km approve plant/page-0.md --by BOB`, commit it on its own, push." and r["line"].startswith("BOB approved"),
-      "A7: a mapped approver gives km approve --by with their initials")
+check(r["todo"] == PR107 + "It runs `km approve plant/page-0.md --by BOB`." and r["line"] == "BOB approved the current head; the sign-off is not in the page yet",
+      "A7: a fresh approval on a page in review the approver owns goes through /km pr, naming --by with their initials")
+r = row("ALI", 131)
+check(r["id"] == "A7" and r["todo"] == PR107.replace("107", "131") + "It runs `km approve plant/page-0.md --by BOB`."
+      and len(r["also"]) == 1 and r["also"][0].endswith("since your last push"),
+      f"an approval after the author's last push and comment (the usual case): A7 leads with its todo, A4 is a chip ({r})")
+r = row("ALI", 107, mutate(107, lambda p, s, n: p["comments"]["nodes"].clear()))
+check(r["id"] == "A7" and r["todo"].startswith(PR107) and len(r["also"]) == 1 and r["also"][0].endswith("since your last push"),
+      f"... and so on #107 once the author's later comment is gone ({r})")
+r = row("ALI", 129, mutate(129, lambda p, s, n: p["comments"]["nodes"].append(
+    {"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/129#c"})))
+check(r["id"] == "A7" and r["todo"].startswith("Ask BOB to approve again") and r["also"] == ["New comment from BOB since your last push"],
+      f"an older approval and a new comment: A7 (ask again) leads, A4 is a chip ({r})")
+r = row("ALI", 129)
+check(r["id"] == "A7" and "--by" not in r["todo"] and "/km pr" not in r["todo"] and r["line"] == "BOB approved an older commit, not the current head"
+      and r["todo"].startswith("Ask BOB to approve again"), f"A7: an approval of an older commit asks again, no --by ({r})")
+nocommit = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"][0].pop("commit"))
+check("--by" not in row("ALI", 107, nocommit)["todo"] and "older commit" in row("ALI", 107, nocommit)["line"],
+      "A7: an approval without a commit (an older snapshot) is not of the head")
+nohead = mutate(107, lambda p, s, n: (p.update(headRefOid=""), p["latestReviews"]["nodes"][0].update(commit={"oid": ""})))
+f = d.facts(next(p for p in nohead["prs"] if p["number"] == 107), nohead, d.People(PEOPLE))
+check(f["approved_by_reviewer"] == [] and f["approved_stale"] == ["BOB"], "A7: no head read and no review commit is no approval of the head")
+for what, fn in [("a draft", lambda d0: d0.update(status="draft")), ("someone else's", lambda d0: d0.update(owners=["ALI"])),
+                 ("an accepted (unsigned)", lambda d0: d0.update(status="accepted")), ("a page of unknown status", lambda d0: d0.pop("status"))]:
+    r = row("ALI", 107, mutate(107, lambda p, s, n: fn(s["docs"][n][0])))
+    check(r["id"] == "A7" and r["todo"] == PR107.rstrip() and r["line"] == "BOB approved the current head; no page in review here is theirs",
+          f"A7 on {what} page: /km pr, no --by ({r['todo']})")
+    r = row("ALI", 129, mutate(129, lambda p, s, n: fn(s["docs"][n][0])))
+    check(r["line"] == "BOB approved an older commit; no page in review here is theirs" and "--by" not in r["todo"]
+          and r["todo"].startswith("Ask Claude: `/km pr 129`: it checks whether the approval still covers a page"),
+          f"... and an older approval of {what} page says so and goes to /km pr ({r['todo']})")
+two = mutate(107, lambda p, s, n: (s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["CAR"]}),
+                                   p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
+                                                                        "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z", "commit": {"oid": p["headRefOid"]}})))
+r = row("ALI", 107, two)
+check(r["line"].startswith("BOB, CAR approved the current head") and r["todo"].endswith(
+      "It runs `km approve plant/page-0.md --by BOB`, `km approve plant/page-1.md --by CAR`."), f"A7: each approver on the page they own ({r['todo']})")
+signed = mutate(129, lambda p, s, n: (s["docs"][n][0].update(signed=True), s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "signed": False, "owners": ["ALI"]})))
+check(row("ALI", 129, signed)["todo"].startswith("Ask Claude: `/km pr 129`: it checks"),
+      "A7: once the approver's page is signed (a new head), an older approval goes to /km pr, not straight to approve again")
 for n, at in ((127, "@mallory"), (128, "@car")):
     r = row("ALI", n)
     check(r["id"] == "A7" and "km approve" not in r["todo"] and "--by" not in r["todo"]
@@ -137,21 +177,25 @@ check("CAR" not in row("ALI", 128)["line"] + row("ALI", 128)["todo"], "a login t
 member = mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0].update(authorAssociation="MEMBER"))
 check("--by" not in row("ALI", 127, member)["todo"], "with a people map, an unmapped member's approval is not counted either")
 both = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"].append(
-    {"author": {"__typename": "User", "login": "mallory"}, "authorAssociation": "NONE", "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z"}))
+    {"author": {"__typename": "User", "login": "mallory"}, "authorAssociation": "NONE", "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z",
+     "commit": {"oid": p["headRefOid"]}}))
 r = row("ALI", 107, both)
-check(r["todo"].endswith("--by BOB`, commit it on its own, push.") and "(@mallory approved too, not in the people map: no sign-off)" in r["line"],
+check(r["todo"].endswith("--by BOB`.") and "(@mallory approved too, not in the people map: no sign-off)" in r["line"],
       "a mapped and an unmapped approval: --by the mapped initials, the other named as @login")
-owned = mutate(107, lambda p, s, n: (s["docs"][n].append({"path": "plant/page-1.md", **s["docs"][n][0], "path": "plant/page-1.md", "owners": ["BOB"]})))
-check("km approve plant/page-1.md --by BOB" in row("ALI", 107, owned)["todo"], "A7 picks the open page the approver owns")
+owned = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["ALI"]), s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["BOB"]})))
+check(row("ALI", 107, owned)["todo"].endswith("It runs `km approve plant/page-1.md --by BOB`."), "A7 names only the open page the approver owns")
 nomap = lambda s, n: d.build(s, "alice", {}, [], own_pages=False)["turn"]
 r = next(x for x in nomap(SNAP, 127) if x["number"] == 127)
 check("--by" not in r["todo"] and r["line"].startswith("@mallory approved, not in"), "no people map: an outsider (NONE) is not counted")
 r = next(x for x in nomap(member, 127) if x["number"] == 127)
-check(r["line"] == "@mallory approved; the sign-off is not in the page yet" and "--by INITIALS" in r["todo"] and "--by @" not in r["todo"],
-      "no people map: a member's approval counts, but km approve gets no login as initials")
+check(r["line"] == "@mallory approved the current head; no people map gives the initials" and "--by" not in r["todo"] and "`/km pr 127`" in r["todo"],
+      "no people map: a member's approval counts, goes to /km pr, and km approve gets no login as initials")
 r = next(x for x in d.build(SNAP, "ALI", {"alice": "ALI"}, [], roster=False)["turn"] if x["number"] == 107)
-check(r["line"].startswith("@bob approved; the sign-off") and "--by INITIALS" in r["todo"],
+check(r["line"].startswith("@bob approved the current head; no people map") and "/km pr 107" in r["todo"] and "--by" not in r["todo"],
       "only the viewer's own initials (no roster): the association fallback still applies")
+r = next(x for x in nomap(SNAP, 129) if x["number"] == 129)
+check(r["line"] == "@bob approved an older commit; no people map gives the initials" and r["todo"].endswith("ask @bob to approve again."),
+      "no people map: a member's approval of an older commit asks again")
 check("--by" not in next(x for x in nomap(mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0].pop("authorAssociation")), 127)
                          if x["number"] == 127)["todo"], "no people map and no authorAssociation (an older snapshot): not counted")
 evil = mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0]["author"].update(login='<b>x"y`z'))
@@ -172,6 +216,8 @@ check(rid("BOB", 103, mutate(103, lambda p, s, n: p["reviewThreads"]["nodes"][0]
       "W4 gives way to R2 once the author answered")
 label_by_bob = mutate(111, lambda p, s, n: s["docs"][n][0].update(level="human"))
 check(rid("DAV", 111, label_by_bob) == "M1", "a label another person applied counts whatever the levels")
+check(row("DAV", 111)["todo"] == "Merge (rebase) after a last look: open change requests, unsigned human pages and pushes "
+      "after the label are checked neither here nor by `km ready`.", "M1 asks for a last look: neither this row nor km ready checks these")
 
 # --- km:ready set by the author, a bot or an app: km ready decides, never "Ready to merge" -------------
 def self_label(fn):
@@ -185,7 +231,7 @@ for what, fn in [("its author", lambda a: None), ("its author, in other case", l
                  ("a deleted account", lambda a: a.update(login="ghost")), ("nobody known", lambda a: a.update(login=None))]:
     s = mutate(126, self_label(fn))
     r_dav, r_ali = row("DAV", 126, s), row("ALI", 126, s)
-    check(r_dav["id"] == "M3" and "Ready to merge" not in [r_dav["line"], *r_dav["also"]] and "Merge (rebase)." != r_dav["todo"]
+    check(r_dav["id"] == "M3" and "Ready to merge" not in [r_dav["line"], *r_dav["also"]] and not r_dav["todo"].startswith("Merge (rebase) once")
           and "km ready o/brain 126" in r_dav["todo"], f"km:ready set by {what}: the maintainer runs km ready, no Ready to merge")
     check(r_ali["id"] == "W2" and "km ready" in r_ali["line"] and any("`km ready` decides" in x for x in r_ali["notes"]),
           f"... and the author's row says km ready decides ({what})")
@@ -351,10 +397,10 @@ def aged(ages: dict) -> dict:
     return x
 old = aged({103: "2031-02-01T09:00:00Z", 101: "2031-03-10T09:00:00Z", 115: "2031-01-01T09:00:00Z", 114: "2031-01-01T09:00:00Z",
             117: "2031-02-01T09:00:00Z", 126: "2031-02-15T09:00:00Z", 119: "2031-01-01T09:00:00Z"})
-check([r["number"] for r in page("ALI", old)["turn"]] == [114, 115, 119, 103, 102, 104, 105, 106, 107, 109, 110, 116, 118, 120, 121, 122, 123, 125, 127, 128, 101],
+check([r["number"] for r in page("ALI", old)["turn"]] == [114, 115, 119, 103, 102, 104, 105, 106, 107, 109, 110, 116, 118, 120, 121, 122, 123, 125, 127, 128, 129, 131, 101],
       "your turn: someone waiting for you first, then the oldest, then by number")
-check([r["number"] for r in page("ALI", old)["wait"]] == [117, 126, 108, 111, 112, 124], "waiting on others: the oldest first, then by number")
-check([r["number"] for r in page("BOB", old)["turn"]] == [115, 117, 108, 124, 125, 114],
+check([r["number"] for r in page("ALI", old)["wait"]] == [117, 126, 108, 111, 112, 124, 130], "waiting on others: the oldest first, then by number")
+check([r["number"] for r in page("BOB", old)["turn"]] == [115, 117, 108, 124, 125, 130, 114],
       "a request or an answer to you comes before an older page you own")
 check([r["id"] for r in page("DAV", old)["turn"]] == ["M2", "M3", "M1", "M2"], "the maintainer's rows: the oldest first")
 
@@ -397,6 +443,14 @@ check(rid("BOB", 124) == "R1" and row("BOB", 124)["line"] == "ALI asks for your 
       "a push after the comment gives the turn back; days count from the push, the later of push and request")
 check(rid("BOB", 125) == "R1", "a request after the review gives the turn back")
 check(row("ALI", 125)["also"] == ["Waits for BOB since 5 days"], "W1 counts days from the later request")
+r = row("ALI", 130)
+check(r["id"] == "W1" and r["group"] == "wait" and not any("requested changes" in x for x in [r["line"], *r["also"]]) and rid("BOB", 130) == "R1",
+      f"A3 after a push and a new request to the reviewer: the author waits (W1), the reviewer's turn (R1) ({r})")
+gone("ALI", 130, "W1", lambda p, s, n: p["timelineItems"]["nodes"].pop(), "a request after the change request (else A3)")
+check(rid("ALI", 130, mutate(130, lambda p, s, n: p["commits"]["nodes"][0]["commit"].update(committedDate="2031-03-04T10:00:00Z"))) == "A3",
+      "asked again without a push after the change request: still A3")
+check(rid("ALI", 130, mutate(130, lambda p, s, n: p["reviewRequests"]["nodes"].clear())) == "A3",
+      "pushed but the reviewer not requested any more: still A3")
 gone("BOB", 123, "W5", lambda p, s, n: p["comments"]["nodes"][0].update(createdAt="2031-03-01T08:00:00Z"), "a comment after the push")
 gone("BOB", 123, "W5", lambda p, s, n: p["commits"]["nodes"][0]["commit"].update(committedDate="2031-03-07T10:00:00Z"), "the last push")
 gone("BOB", 123, "W5", lambda p, s, n: p["comments"]["nodes"][0]["author"].update(login="carol"), "the viewer being the one who commented")

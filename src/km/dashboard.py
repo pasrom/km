@@ -15,8 +15,12 @@ initials, and a viewer known by login only owns no pages. Logins compare in any 
 login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
 viewer with those initials; without it, the repository variable KM_MAINTAINERS (logins): only the
 person the map makes of such a login, or the signed-in login itself in any case. An approval on GitHub
-names initials for `km approve --by` (A7) only from a login in the people map; without a map, one from
-an owner, member or collaborator counts but names no initials; any other approver is shown as @login.
+(A7) counts only from a login in the people map; without a map, one from an owner, member or
+collaborator counts but names no initials; any other approver is shown as @login. Its initials appear
+with `km approve --by` only for an approval of the current head, on an unsigned human-level page in
+review that the approver owns, and only as what `/km pr` runs after checking that the approval covers
+the text; an approval of an older commit asks the person to approve again. On the author's row an
+approval leads over a new comment (A4): it names the next step.
 
 Data, all reads, each loop with a fixed upper bound and no `--paginate` or polling:
   - open pull requests: one GraphQL query per PAGE pull requests, at most MAX_PAGES pages;
@@ -98,7 +102,7 @@ query($owner:String!,$name:String!,$page:Int!,$cursor:String){
         author{__typename login}
         labels(first:30){nodes{name}}
         reviewRequests(first:20){nodes{requestedReviewer{__typename ... on User{login} ... on Team{slug}}}}
-        latestReviews(first:30){nodes{author{__typename login} authorAssociation state submittedAt}}
+        latestReviews(first:30){nodes{author{__typename login} authorAssociation state submittedAt commit{oid}}}
         reviews(last:30){nodes{author{__typename login} state submittedAt url}}
         reviewThreads(first:50){nodes{isResolved
           first:comments(first:1){nodes{author{__typename login} createdAt url}}
@@ -416,23 +420,28 @@ class People:
 MEMBERS = ("OWNER", "MEMBER", "COLLABORATOR")    # without a people map, approvals that count for A7
 
 
-def approvals(latest: list, author_login: str, who: People) -> tuple[list[str], list[str]]:
-    """The latest APPROVED reviews (but the author's) as (counted, not counted). Counted: a login the
-    people map gives initials (shown as those); without a people map, a login whose authorAssociation
-    is OWNER, MEMBER or COLLABORATOR (shown as @login, no initials known). Everything else, an outsider
-    on a public repository or a login that only looks like initials, is not counted and shown as @login."""
-    counted, other = set(), set()
+def approvals(latest: list, author_login: str, who: People, head: str) -> tuple[list[str], list[str], list[str]]:
+    """The latest APPROVED reviews (but the author's) as (counted, counted but not of HEAD, not counted).
+    Counted: a login the people map gives initials (shown as those); without a people map, a login whose
+    authorAssociation is OWNER, MEMBER or COLLABORATOR (shown as @login, no initials known). Of HEAD: the
+    review's commit is the pull request's head; an approval of an older or unknown commit may not cover
+    the text as it is. Everything else, an outsider on a public repository or a login that only looks
+    like initials, is not counted and shown as @login."""
+    counted, stale, other = set(), set(), set()
     for r in latest:
         lg = login(r)
         if r.get("state") != "APPROVED" or not lg or lg.lower() == author_login.lower():
             continue
         if ini := who.initials(lg):
-            counted.add(ini)
+            name = ini
         elif not who.roster and not is_bot(r) and r.get("authorAssociation") in MEMBERS:
-            counted.add("@" + lg)
+            name = "@" + lg
         else:
             other.add("@" + lg)
-    return sorted(counted), sorted(other)
+            continue
+        oid = (r.get("commit") or {}).get("oid")
+        (counted if oid and head and oid == head else stale).add(name)
+    return sorted(counted), sorted(stale), sorted(other)
 
 
 def facts(pr: dict, snap: dict, who: People) -> dict:
@@ -470,8 +479,8 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     reviewers = {who(login(r)) for r in reviews if not is_bot(r)}
     asked = sorted((set(requested) | set(req_events) | reviewers) - {author, ""})
     latest = nodes("latestReviews")
-    approved, approved_other = approvals(latest, login(pr), who)
-    changes = sorted({who(login(r)) for r in latest if r.get("state") == "CHANGES_REQUESTED"} - {author})
+    head = str(pr.get("headRefOid") or "")
+    approved, approved_stale, approved_other = approvals(latest, login(pr), who, head)
     threads, said = [], []          # said: (who, when) of every non-bot comment, review and review comment
     for th in nodes("reviewThreads"):
         first = (objs(th.get("first")) or [{}])[0]
@@ -486,6 +495,10 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     pushes = [t(commit.get("committedDate"))]
     pushes += [t(e.get("createdAt")) for e in timeline if e.get("__typename") == "HeadRefForcePushedEvent" and not is_bot(e)]
     last_push = max(filter(None, pushes), default=None)
+    # changes requested, but not by a reviewer the author pushed to and asked again since: that waits on them
+    changes = sorted({w for r in latest if r.get("state") == "CHANGES_REQUESTED" and (w := who(login(r))) != author
+                      and not (w in requested and (at := t(r.get("submittedAt"))) and last_push and last_push > at
+                               and req_events.get(w) and req_events[w] > at)})
     said += [(who(login(c)), t(c.get("createdAt"))) for c in comments if not is_bot(c)]
     said += [(who(login(r)), t(r.get("submittedAt"))) for r in reviews if not is_bot(r)]
     mine = [last_push] + [at for w, at in said if w == author]
@@ -499,7 +512,6 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     news.sort(key=lambda z: (z[0], z[1]))
     body = pr.get("body") or ""
     marks = re.findall(r"Last reviewed:\s*`?([0-9a-f]{7,64})", body)
-    head = str(pr.get("headRefOid") or "")
     prepared = any(lb.startswith("km:") for lb in labels) and bool(marks) and head.startswith(marks[-1])
     ready_counts, ready_why = label_counts(pr, labels)
     failed = next((c.get("detailsUrl") for c in ci_checks(pr) if c.get("conclusion") in FAILED), None)
@@ -511,8 +523,9 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
             "labels": labels, "conflict": conflict, "conflict_index_only": bool(conflict and index_only),
             "conflict_pages": conflict_pages, "ci": ci, "ci_none_reason": reason if ci == "none" else "",
             "controls": controls, "human_open": human_open, "requested": requested, "asked": asked,
-            "approved_by_reviewer": approved, "approved_not_counted": approved_other,
-            "doc_owners": {d["path"]: list(d.get("owners") or []) for d in live_docs}, "changes_requested": changes, "threads": threads,
+            "approved_by_reviewer": approved, "approved_stale": approved_stale, "approved_not_counted": approved_other,
+            "doc_owners": {d["path"]: list(d.get("owners") or []) for d in live_docs},
+            "human_in_review": sorted(d["path"] for d in live_docs if d["level"] == "human" and not d["signed"] and d.get("status") == "review"), "changes_requested": changes, "threads": threads,
             "threads_open": open_threads, "last_author_activity": last_author.isoformat() if last_author else None,
             "new_from_others": [{"who": w, "at": a.isoformat(), "url": u} for a, w, u in news],
             "prepared": prepared, "ready_counts": ready_counts, "ready_why": ready_why,
@@ -554,7 +567,7 @@ def plural(n: int, word: str) -> str:
 
 
 def author_matches(f: dict, now: dt.datetime) -> list[dict]:
-    """Every author rule that matches, in the order of precedence (A1..A7, W1, A8, A9, W2, W3)."""
+    """Every author rule that matches, in the order of precedence (A1, A2, A3, A7, A4, A5, A6, W1, A8, A9, W2, W3)."""
     m, url = [], f["url"]
     if f["conflict"] is True and not f["conflict_index_only"]:
         n = len(f["conflict_pages"])
@@ -570,6 +583,9 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
             f"{', '.join(f['changes_requested'])} requested changes"
         m.append(sig("A3", line, "Ask Claude: work the review comments of this PR (`/km pr`). It answers and resolves each one.",
                      f["threads_open"][0]["url"] if f["threads_open"] else url))
+    # A7 before A4: an approval names the next step (`/km pr`, or ask again); a comment only asks to read
+    if f["human_open"] and f["human_open"] != [NOT_CHECKED] and (f["approved_by_reviewer"] or f["approved_stale"] or f["approved_not_counted"]):
+        m.append(a7(f, url))
     if f["answered"]:
         names = ", ".join(f["answered"])
         m.append(sig("A4", f"{names} answered your review request since your last push",
@@ -590,8 +606,6 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
         owners = [o for o in f["owners"] if o != f["author"]]
         m.append(sig("A6", line, "Request a review from a colleague who knows the subject"
                      + (f" (the page's owner: {', '.join(owners)})." if owners else " (the page's owner first)."), url))
-    if f["human_open"] and f["human_open"] != [NOT_CHECKED] and (f["approved_by_reviewer"] or f["approved_not_counted"]):
-        m.append(a7(f, url))
     if pending := [r for r in f["requested"] if r not in f["answered"]]:
         w = [(r, waited(f, r, now)) for r in pending]
         d = max((x for _, x in w if x is not None), default=None)
@@ -617,21 +631,34 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
 
 
 def a7(f: dict, url: str) -> dict:
-    """A7: a counted approval names initials for `km approve --by` (preferring a page that person owns);
-    an approver the people map lacks is shown as @login and gets no `--by`."""
-    counted, other = f["approved_by_reviewer"], f["approved_not_counted"]
-    extra = f" ({', '.join(other)} approved too, not in the people map: no sign-off)" if other else ""
-    with_initials = [x for x in counted if not x.startswith("@")]
-    owns = lambda who, p: who in f["doc_owners"].get(p, [])
-    if with_initials:
-        by = next((x for x in with_initials if any(owns(x, p) for p in f["human_open"])), with_initials[0])
-        doc = next((p for p in f["human_open"] if owns(by, p)), f["human_open"][0])
-        return sig("A7", f"{', '.join(counted)} approved; the sign-off is not in the page yet{extra}",
-                   f"Ask Claude: `km approve {doc} --by {by}`, commit it on its own, push.", url)
-    if counted:      # no people map: a member's approval, its initials unknown
-        return sig("A7", f"{', '.join(counted)} approved; the sign-off is not in the page yet{extra}",
-                   f"No people map gives {counted[0]}'s initials: ask them, then ask Claude: "
-                   f"`km approve {f['human_open'][0]} --by INITIALS`, commit it on its own, push.", url)
+    """A7: an approval and a page that waits for a person's sign-off. `km approve --by` is named only for
+    an approver with initials, of the current head, on an unsigned human-level page in review that the
+    approver owns, and only as what `/km pr` runs after its own check that the approval covers the text.
+    An approval of an older commit on such a page asks for a new one; one on no such page, or without
+    initials, goes to `/km pr` with no `--by` (an older one: `/km pr` checks whether it still covers a
+    page); an approver the people map lacks is shown as @login and is no sign-off."""
+    n, fresh, stale, other = f["number"], f["approved_by_reviewer"], f["approved_stale"], f["approved_not_counted"]
+    pages = lambda by: [p for p in f["human_in_review"] if by in f["doc_owners"].get(p, [])]
+    fresh_own = [x for x in fresh if pages(x)]
+    stale_own = [x for x in stale if pages(x)]
+    extra = "".join(f" ({', '.join(xs)} {why})" for xs, why in (
+        (stale_own if fresh_own else [], "approved an older commit"),
+        (other, "approved too, not in the people map: no sign-off")) if xs)
+    if fresh_own:
+        runs = ", ".join(f"`km approve {p} --by {by}`" for by in fresh_own for p in pages(by))
+        return sig("A7", f"{', '.join(fresh_own)} approved the current head; the sign-off is not in the page yet{extra}",
+                   f"Ask Claude: `/km pr {n}` (records the sign-off after checking the approval covers the current text). "
+                   f"It runs {runs}.", url)
+    if stale_own:
+        names = ", ".join(stale_own)
+        return sig("A7", f"{names} approved an older commit, not the current head{extra}",
+                   f"Ask {names} to approve again: the approval does not cover your later push.", url)
+    if fresh or stale:      # on no page in review the approver owns, or no people map gives initials
+        said = "; ".join(f"{', '.join(xs)} approved {what}" for xs, what in ((fresh, "the current head"), (stale, "an older commit")) if xs)
+        why = "no people map gives the initials" if all(x.startswith("@") for x in fresh + stale) else "no page in review here is theirs"
+        todo = (f"Ask Claude: `/km pr {n}` (records the sign-off after checking the approval covers the current text)." if fresh else
+                f"Ask Claude: `/km pr {n}`: it checks whether the approval still covers a page; if not, ask {', '.join(stale)} to approve again.")
+        return sig("A7", f"{said}; {why}{extra}", todo, url)
     return sig("A7", f"{', '.join(other)} approved, not in the people map: no sign-off",
                "Ask a colleague in the people map to review; an approval from a login outside it is not recorded.", url)
 
@@ -682,7 +709,8 @@ def merge_matches(f: dict) -> list[dict]:
         m.append(sig("M2", "The check waits for your approval",
                      f"Look at {f['controls'][0] if f['controls'] else 'the changed files'}, then Approve and run.", f["run_url"] or url))
     if ready_to_merge(f):
-        m.append(sig("M1", "Ready to merge", "Merge (rebase).", url))
+        m.append(sig("M1", "Ready to merge", "Merge (rebase) after a last look: open change requests, unsigned human pages "
+                     "and pushes after the label are checked neither here nor by `km ready`.", url))
     elif mergeable(f):
         m.append(sig("M3", "Labelled ready by its author, a bot or an app",
                      f"Run `km ready {f['repo']} {f['number']}`; merge (rebase) only if it says the label counts.", url))
@@ -1212,17 +1240,23 @@ def main() -> int:
 
 RULES = """
 Your turn (author, first match wins, later matches are chips; drafts raise nothing):
-  A1 conflict in content  A2 the ci check failed  A3 open review comments or changes requested
-  A4 a requested reviewer answered, or a comment from someone else, since your last push  A5 not prepared (no km: label or the
-  'Last reviewed:' line is not the head)  A6 pages need a person's sign-off and nobody was asked
-  A7 a reviewer approved, the sign-off is not in the page (only a login in the people map gets
-  `km approve --by INITIALS`; without a map an OWNER/MEMBER/COLLABORATOR counts, initials unknown;
-  any other approver is shown as @login, no sign-off)  [W1]  A8 only the generated index
+  A1 conflict in content  A2 the ci check failed  A3 open review comments or changes requested (not by a reviewer
+  asked again after the author's push that followed the change request: that waits on them, W1)
+  A7 a reviewer approved, the sign-off is not in the page (only a login in the people map counts;
+  without a map an OWNER/MEMBER/COLLABORATOR counts, initials unknown; any other approver is shown as
+  @login, no sign-off; the todo is `/km pr`, which checks that the approval covers the current text,
+  with `km approve --by INITIALS` named only for an approval of the current head on a page in review
+  the approver owns; an approval of an older commit asks the person to approve again; ahead of A4,
+  since it names the next step)  A4 a requested reviewer answered, or a comment from someone else,
+  since your last push  A5 not prepared (no km: label or the 'Last reviewed:' line is not the head)
+  A6 pages need a person's sign-off and nobody was asked  [W1]  A8 only the generated index
   conflicts  A9 no check result for the head (reason: no-record, conflict, control-file, unknown)
 Your turn (others): R1 your review is requested  R2 your review comments got an answer
   R3 it changes a page you own  M1 ready to merge (maintainer; the km:ready label applied last by a
   person other than the author; one who applied it through an app counts as that person, as GitHub's
-  label event does not name the app, and `km ready` judges that stricter)  M2 the check waits for approval  M3 as M1, but the label was set by
+  label event does not name the app, and `km ready` judges that stricter; a last look before the
+  merge: open change requests, unsigned human pages and pushes after the label are checked neither
+  here nor by `km ready`, which accepts another person's label as it stands)  M2 the check waits for approval  M3 as M1, but the label was set by
   the author, a bot or an app: `km ready` decides, which reads the levels this page does not
 Waiting on others: W1 a review is requested (overdue after 5 days; counted from the later of the
   request and the last push)  W2 labelled ready, waits for the merge  W3 the check waits for a maintainer

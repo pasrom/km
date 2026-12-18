@@ -19,8 +19,9 @@ def pr(n, author, title, *, draft=False, mergeable="MERGEABLE", labels=("km:need
             "mergeable": mergeable, "baseRefName": "main", "headRefOid": head, "author": u(author),
             "labels": {"nodes": [{"name": x} for x in labels]},
             "reviewRequests": {"nodes": [{"requestedReviewer": u(r)} for r in requests]},
-            "latestReviews": {"nodes": [{"author": u(a), "authorAssociation": (assoc or ["MEMBER"])[0], "state": st, "submittedAt": at}
-                                        for a, st, at, *assoc in latest]},
+            "latestReviews": {"nodes": [{"author": u(a), "authorAssociation": (more or ["MEMBER"])[0], "state": st, "submittedAt": at,
+                                         "commit": {"oid": more[1] if len(more) > 1 else head}}      # the review's commit: the head unless given
+                                        for a, st, at, *more in latest]},
             "reviews": {"nodes": [{"author": u(a, a.endswith("[bot]")), "state": st, "submittedAt": at,
                                    "url": f"https://github.com/o/brain/pull/{n}#review-{i}"} for i, (a, st, at) in enumerate(reviews)]},
             "reviewThreads": {"nodes": [{"isResolved": res, "first": {"nodes": [{"author": u(f), "createdAt": "2031-03-02T10:00:00Z",
@@ -57,7 +58,8 @@ add(pr(104, "alice", "Flow meter note", comments=[("bob", "2031-03-05T10:00:00Z"
 add(pr(105, "alice", "Heater note", prepared=False, comments=[("github-actions", "2031-03-05T10:00:00Z", True)]))     # A5, the bot's comment is no A4
 add(pr(106, "alice", "Commissioning checklist", labels=("km:needs-human",)), ds=(HUM,))                             # A6
 add(pr(107, "alice", "Dosing pump fault", latest=[("bob", "APPROVED", "2031-03-04T10:00:00Z")],
-       reviews=[("bob", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-05T10:00:00Z"), ds=(HUM,))           # A7
+       reviews=[("bob", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-03T10:00:00Z",
+       comments=[("alice", "2031-03-05T10:00:00Z", False)]), ds=({**HUM, "owners": ["BOB"]},))                     # A7: bob approved the head, owns the page
 add(pr(108, "alice", "Calibration procedure", requests=["bob"], timeline=[req_event("bob", "2031-03-12T08:00:00Z")]), ds=(HUM,))  # W1; R1 for bob
 add(pr(109, "alice", "Start-up note", mergeable="CONFLICTING"), overlap=[])                                          # A8
 add(pr(110, "alice", "Glossary", ci="NONE"), runs=[])                                                               # A9 no-record
@@ -92,6 +94,16 @@ add(pr(127, "alice", "Outsider approval", latest=[("mallory", "APPROVED", "2031-
        reviews=[("mallory", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-05T10:00:00Z"), ds=(HUM,))       # A7 for alice, @mallory, no --by
 add(pr(128, "alice", "Initials-like login", latest=[("car", "APPROVED", "2031-03-04T10:00:00Z", "CONTRIBUTOR")],
        reviews=[("car", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-05T10:00:00Z"), ds=(HUM,))         # A7 for alice, @car, no --by
+# A7: bob's approval is of an older commit; the author pushed after it
+add(pr(129, "alice", "Approved before the push", latest=[("bob", "APPROVED", "2031-03-04T10:00:00Z", "MEMBER", H(9129))],
+       reviews=[("bob", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-05T10:00:00Z"), ds=({**HUM, "owners": ["BOB"]},))  # A7 stale
+# A7 over A4: bob approved the head after alice's last push and comment (the usual case), so A4 fires too
+add(pr(131, "alice", "Approved after the last push", latest=[("bob", "APPROVED", "2031-03-04T10:00:00Z")],
+       reviews=[("bob", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-03T10:00:00Z"), ds=({**HUM, "owners": ["BOB"]},))  # A7 leads, A4 chip
+# A3 no more: bob requested changes, alice pushed and asked bob again; it waits on bob
+add(pr(130, "alice", "Fixed and asked again", requests=["bob"], latest=[("bob", "CHANGES_REQUESTED", "2031-03-05T10:00:00Z")],
+       reviews=[("bob", "CHANGES_REQUESTED", "2031-03-05T10:00:00Z")], committed="2031-03-08T10:00:00Z",
+       timeline=[req_event("bob", "2031-03-02T08:00:00Z"), req_event("bob", "2031-03-09T08:00:00Z")]))           # W1 for alice; R1 for bob
 pages = [
     {"path": "plant/overdue.md", "status": "accepted", "owners": ["BOB"], "signoff": "human", "review_by": "2031-03-01", "title": "Overdue"},
     {"path": "plant/soon.md", "status": "accepted", "owners": ["BOB"], "signoff": "human", "review_by": "2031-04-02", "title": "Soon"},
