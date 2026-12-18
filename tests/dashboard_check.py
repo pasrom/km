@@ -439,8 +439,18 @@ check(next(r for r in page("BOB", late)["pages"] if r["path"] == "plant/overdue.
       "... a run east of UTC just after its midnight: the local date, not the UTC one")
 old = copy.deepcopy(SNAP)
 del old["today"]
-check(d.run_day(old, d.t(old["now"])) == d.t(old["now"]).astimezone().date(), "a snapshot without the date: the local date here")
+import subprocess  # noqa: E402
+probe = ("import datetime as dt; from km import dashboard as d; "
+         "print(d.run_day({}, dt.datetime(2031, 3, 1, 11, 0, tzinfo=dt.timezone.utc)))")
+for tz, want in (("AAA-14", "2031-03-02"), ("BBB12", "2031-02-28")):     # POSIX: UTC+14, UTC-12; at 11:00Z both differ from the UTC date
+    got = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                         env={**os.environ, "TZ": tz, "PYTHONPATH": str(Path(d.__file__).parents[1])}).stdout.strip()
+    check(got == want, f"a snapshot without the date: the local date here (TZ={tz}: {got})")
 check(d.build(SNAP, "alice", {}, [], own_pages=False)["pages"] == [], "without initials the pages are not checked")
+odd = copy.deepcopy(SNAP)
+odd["default_branch"] = "feat/a b#1"
+check(next(r for r in page("BOB", odd)["pages"] if r["path"] == "plant/overdue.md")["link"]
+      == "https://github.com/o/brain/blob/feat/a%20b%231/plant/overdue.md", "the branch in a page link is URL-encoded, its slash kept")
 
 stale = copy.deepcopy(SNAP)
 stale["default_oid"] = "f" * 40
