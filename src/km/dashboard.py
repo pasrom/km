@@ -1,0 +1,1004 @@
+"""What waits for a person in this brain: `km dashboard [--as INITIALS | --all] [--out DIR] [--open] [--json]`.
+
+A static HTML page per person with three groups: "Your turn" (open pull requests where the next step
+is the viewer's), "Waiting on others" (the viewer's pull requests where it is someone else's) and
+"Your pages" (docs the viewer owns on the local checkout: review overdue or due, still in review or
+draft). Every line is the result of a fixed rule over data from `gh` and from the brain's frontmatter;
+no language model, so the same data gives the same page.
+
+Identity: GitHub knows logins, frontmatter knows initials. The optional `people:` map in
+schema.local.yaml (login -> initials) joins them; without it the page is for the login `gh` is signed
+in as, with `--as INITIALS` (or the git config `km.initials`) for the "Your pages" group, and other
+people are shown by login. `maintainers:` (initials) in schema.local.yaml, else the repository
+variable KM_MAINTAINERS (logins), says who sees the "Ready to merge" rows. An approval on GitHub names initials
+for `km approve --by` (A7) only from a login in the people map; without a map, one from an owner,
+member or collaborator counts but names no initials; any other approver is shown as @login.
+
+Data, all reads, each loop with a fixed upper bound and no `--paginate` or polling:
+  - open pull requests: one GraphQL query per PAGE pull requests, at most MAX_PAGES pages;
+  - per open, non-draft pull request its changed files (first page of 100; more counts as not read);
+  - the frontmatter of the changed docs at the head: GraphQL batches of BLOB_BATCH blobs;
+  - per non-draft pull request without a check run of the `ci` workflow, its workflow runs (at most MAX_RUNS);
+  - per conflicting pull request its merge base (one compare each, at most MAX_COMPARES), and in GraphQL
+    batches the blob ids of its files (but the generated `_index.md`) at the merge base and on the
+    default branch: a file both changed is a conflict in content, none means only the index conflicts;
+  - the docs of the local checkout (no request).
+A failed read marks the affected rows "not checked"; it never drops them. MAX_REQUESTS caps a run.
+The footer shows the time of the data and the number of requests.
+
+Read-only: no label, comment, review, push, commit or git config write. The page goes to `dashboard/`
+in the brain's git directory (never tracked) or `--out DIR`. Exit 0 when the page was written (an empty
+page too), 1 on a broken schema.local.yaml, 2 on a usage error (an unknown option, `--as` initials the
+people map lacks, a snapshot that cannot be read), 3 when GitHub could not be read: who is signed in to
+`gh`, or the open pull requests (no page is written then).
+`--json` prints the rows instead. `--snapshot FILE` renders from a saved snapshot (`--save FILE`
+writes one) without any request.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, is_ai_approver, is_article, owners_of, people_problem,
+                       read, review_due, split_frontmatter, tracked_md)
+from km.paths import git, git_path
+from km.ready import GHOST, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
+from km.remotes import find_upstream, github_repo, gh_run
+
+PAGE = 25                 # pull requests per GraphQL page: the nested connections make a large page slow
+MAX_PAGES = 4             # so at most 100 open pull requests are read; more are reported as cut
+MAX_FILES = 100           # changed files read per pull request (one page); more: not read
+MAX_FILE_LISTS = 100
+BLOB_BATCH = 40
+MAX_BLOB_BATCHES = 10
+MAX_RUNS = 30             # workflow-run lookups
+MAX_COMPARES = 30         # overlap lookups for conflicting pull requests
+MAX_REQUESTS = 300        # hard cap per run, whatever the loops above add up to
+TIMEOUT = 60
+CI_WORKFLOW = "ci"
+NUDGE_DAYS = 5            # W1: after this many days the wait is marked overdue
+DUE_SOON_DAYS = 30        # D2
+READY = "km:ready"
+FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE"}
+NOT_CHECKED = "not checked"
+GITHUB_UNREAD = 3        # the exit code when GitHub could not be read; 2 is argparse's, for usage errors
+
+QUERY = """
+query($owner:String!,$name:String!,$page:Int!,$cursor:String){
+  repository(owner:$owner,name:$name){
+    defaultBranchRef{name target{oid}}
+    pullRequests(states:OPEN,first:$page,after:$cursor,orderBy:{field:CREATED_AT,direction:ASC}){
+      totalCount
+      pageInfo{hasNextPage endCursor}
+      nodes{
+        number title url isDraft createdAt body mergeable baseRefName headRefOid
+        author{__typename login}
+        labels(first:30){nodes{name}}
+        reviewRequests(first:20){nodes{requestedReviewer{__typename ... on User{login} ... on Team{slug}}}}
+        latestReviews(first:30){nodes{author{__typename login} authorAssociation state submittedAt}}
+        reviews(last:30){nodes{author{__typename login} state submittedAt url}}
+        reviewThreads(first:50){nodes{isResolved
+          first:comments(first:1){nodes{author{__typename login} createdAt url}}
+          last:comments(last:1){nodes{author{__typename login} createdAt url}}}}
+        comments(last:30){nodes{author{__typename login} createdAt url}}
+        commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:50){nodes{__typename
+          ... on CheckRun{name status conclusion detailsUrl checkSuite{workflowRun{workflow{name}}}}}}}}}}
+        timelineItems(last:40,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT,REVIEW_REQUESTED_EVENT,LABELED_EVENT,UNLABELED_EVENT]){
+          nodes{__typename
+            ... on HeadRefForcePushedEvent{createdAt actor{__typename login}}
+            ... on ReviewRequestedEvent{createdAt requestedReviewer{__typename ... on User{login}}}
+            ... on LabeledEvent{createdAt label{name} actor{__typename login}}
+            ... on UnlabeledEvent{createdAt label{name} actor{__typename login}}}}
+      }
+    }
+  }
+}
+"""
+
+
+# --- reading GitHub -----------------------------------------------------------------------------------
+
+class Api:
+    """Every `gh` call goes through here: counted, capped at MAX_REQUESTS, a failure as None."""
+
+    def __init__(self, limit: int = MAX_REQUESTS):
+        self.count, self.limit, self.capped = 0, limit, False
+        self._lock = threading.Lock()
+
+    def __call__(self, *args: str, cost: int = 1):
+        with self._lock:
+            if self.count + cost > self.limit:
+                self.capped = True
+                return None
+            self.count += cost
+        res = gh_run(*args, timeout=TIMEOUT)
+        if res is None or res.returncode:
+            return None
+        try:
+            return json.loads(res.stdout.decode("utf-8", errors="replace") or "null")
+        except ValueError:
+            return None
+
+
+def read_prs(api: Api, owner: str, name: str) -> tuple[dict | None, list, bool]:
+    """(the repository part of the first page, all pull request nodes, whether the list was cut);
+    None when a page could not be read."""
+    nodes, cursor, repo = [], None, None
+    for _ in range(MAX_PAGES):
+        args = ["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"page={PAGE}"] + (["-f", f"cursor={cursor}"] if cursor else [])
+        got = api(*args)
+        r = ((got or {}).get("data") or {}).get("repository")
+        if not r or not isinstance((r.get("pullRequests") or {}).get("nodes"), list):
+            return None, [], False
+        repo = repo or r
+        nodes += r["pullRequests"]["nodes"]
+        info = r["pullRequests"].get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return repo, nodes, False
+        cursor = info.get("endCursor")
+    return repo, nodes, True
+
+
+def read_files(api: Api, repo: str, number: int) -> list | None:
+    got = api("api", f"repos/{repo}/pulls/{number}/files?per_page={MAX_FILES}")
+    if not isinstance(got, list) or len(got) >= MAX_FILES:
+        return None
+    return [{"filename": f.get("filename"), "previous_filename": f.get("previous_filename"),
+             "status": f.get("status"), "sha": f.get("sha")} for f in got if isinstance(f, dict)]
+
+
+def read_blobs(api: Api, owner: str, name: str, shas: list[str]) -> dict:
+    """{blob id: text}; a blob that could not be read is left out."""
+    out = {}
+    batches = [shas[i:i + BLOB_BATCH] for i in range(0, len(shas), BLOB_BATCH)][:MAX_BLOB_BATCHES]
+    for batch in batches:
+        parts = " ".join(f'b{i}:object(oid:"{s}"){{... on Blob{{text isTruncated}}}}' for i, s in enumerate(batch))
+        q = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{parts}}}}}"
+        got = api("api", "graphql", "-f", f"query={q}", "-f", f"owner={owner}", "-f", f"name={name}")
+        r = ((got or {}).get("data") or {}).get("repository") or {}
+        for i, s in enumerate(batch):
+            b = r.get(f"b{i}") or {}
+            if isinstance(b.get("text"), str) and not b.get("isTruncated"):
+                out[s] = b["text"]
+    return out
+
+
+def read_runs(api: Api, repo: str, sha: str) -> list | None:
+    got = api("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=50")
+    runs = (got or {}).get("workflow_runs") if isinstance(got, dict) else None
+    if not isinstance(runs, list):
+        return None
+    return [{"name": r.get("name"), "status": r.get("status"), "conclusion": r.get("conclusion"),
+             "event": r.get("event"), "url": r.get("html_url")} for r in runs if isinstance(r, dict)]
+
+
+def read_merge_base(api: Api, repo: str, head: str, default: str) -> str | None:
+    got = api("api", f"repos/{repo}/compare/{default}...{head}?per_page=1", "--jq", "{mb: .merge_base_commit.sha}")
+    mb = got.get("mb") if isinstance(got, dict) else None
+    return mb if isinstance(mb, str) and re.fullmatch(r"[0-9a-f]{40,64}", mb) else None
+
+
+def read_changed_since(api: Api, owner: str, name: str, asks: list[tuple[str, str]], default: str) -> dict:
+    """{(merge base, path): whether the default branch changed the path since that merge base}, by the
+    blob id at both commits; a pair that could not be read is left out."""
+    out = {}
+    batches = [asks[i:i + BLOB_BATCH] for i in range(0, len(asks), BLOB_BATCH)][:MAX_BLOB_BATCHES]
+    for batch in batches:
+        parts = " ".join(f"m{i}:object(expression:{json.dumps(mb + ':' + path)}){{oid}} "
+                         f"d{i}:object(expression:{json.dumps(default + ':' + path)}){{oid}}" for i, (mb, path) in enumerate(batch))
+        q = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{parts}}}}}"
+        got = api("api", "graphql", "-f", f"query={q}", "-f", f"owner={owner}", "-f", f"name={name}")
+        r = ((got or {}).get("data") or {}).get("repository")
+        if not isinstance(r, dict):
+            continue
+        for i, key in enumerate(batch):
+            out[key] = (r.get(f"m{i}") or {}).get("oid") != (r.get(f"d{i}") or {}).get("oid")
+    return out
+
+
+def doc_facts(text: str | None) -> dict:
+    """What the rules need of a doc at the head: its level, whether a person signed it off, status, owners."""
+    if text is None:
+        return {"level": "human", "signed": False, "status": None, "owners": [], "read": False}
+    fm = split_frontmatter(text.lstrip("\ufeff").replace("\r\n", "\n"))[0]
+    fm = fm if isinstance(fm, dict) else {}
+    by = fm.get("approved_by")
+    signed = bool(fm.get("status") == SERVED_STATUS and by and not is_ai_approver(by) and fm.get("approved_digest"))
+    return {"level": level(text, SCHEMA), "signed": signed, "status": fm.get("status"),
+            "owners": owners_of(fm), "read": True}
+
+
+def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
+    """The snapshot: everything the rules read. None when the open pull requests could not be read."""
+    api = Api()
+    owner, name = repo.split("/", 1)
+    head, nodes, cut = read_prs(api, owner, name)
+    if head is None:
+        return None
+    notes = []
+    if cut:
+        notes.append(f"only the first {PAGE * MAX_PAGES} open pull requests were read")
+    default = (head.get("defaultBranchRef") or {})
+    default_name, default_oid = default.get("name") or "main", (default.get("target") or {}).get("oid")
+    open_prs = sorted((p for p in nodes if isinstance(p, dict) and isinstance(p.get("number"), int)),
+                      key=lambda p: p["number"])
+    live = [p for p in open_prs if not p.get("isDraft")][:MAX_FILE_LISTS]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        files = dict(zip([p["number"] for p in live], pool.map(lambda p: read_files(api, repo, p["number"]), live)))
+    shas = sorted({f["sha"] for fl in files.values() if fl for f in fl
+                   if isinstance(f.get("sha"), str) and f.get("status") != "removed"
+                   and is_doc(str(f.get("filename")), SCHEMA) and not is_index(str(f.get("filename")))})
+    texts = read_blobs(api, owner, name, shas) if shas else {}
+    docs = {}
+    for n, fl in files.items():
+        if fl is None:
+            docs[n] = None
+            continue
+        docs[n] = [{"path": f["filename"], **doc_facts(texts.get(f["sha"]))} for f in fl
+                   if f.get("status") != "removed" and is_doc(str(f["filename"]), SCHEMA) and not is_index(str(f["filename"]))]
+
+    need_runs = [p for p in open_prs if not p.get("isDraft") and not ci_checks(p)][:MAX_RUNS]   # a draft's row reads no runs
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        runs = dict(zip([p["number"] for p in need_runs], pool.map(lambda p: read_runs(api, repo, p["headRefOid"]), need_runs)))
+
+    # a conflict: which of the pull request's files (outside the generated indexes) the default branch
+    # changed too since the merge base; None where that could not be read
+    conflicting = [p for p in open_prs if p.get("mergeable") == "CONFLICTING" and p["number"] in files][:MAX_COMPARES]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        mbs = list(pool.map(lambda p: read_merge_base(api, repo, p["headRefOid"], default_oid) if default_oid else None,
+                            conflicting))
+    asks = sorted({(mb, path) for p, mb in zip(conflicting, mbs) if mb and files[p["number"]]
+                   for f in files[p["number"]] for path in {f["filename"], f.get("previous_filename") or f["filename"]}
+                   if not is_index(path)})
+    changed = read_changed_since(api, owner, name, asks, default_oid) if asks else {}
+    overlap = {}
+    for p, mb in zip(conflicting, mbs):
+        fl = files[p["number"]]
+        keys = [(mb, path) for f in fl or [] for path in {f["filename"], f.get("previous_filename") or f["filename"]}
+                if not is_index(path)]
+        overlap[p["number"]] = None if not mb or fl is None or any(k not in changed for k in keys) else \
+            sorted({path for k, path in ((k, k[1]) for k in keys) if changed[k]})
+
+    maintainers = SCHEMA.get("maintainers")
+    if not isinstance(maintainers, list):
+        got = api("api", f"repos/{repo}/actions/variables/KM_MAINTAINERS")
+        value = got.get("value") if isinstance(got, dict) else None
+        maintainers = [m for m in re.split(r"[\s,]+", value or "") if m]
+        if value is None:
+            notes.append("who the maintainers are could not be read: no \"Ready to merge\" rows")
+    if api.capped:
+        notes.append(f"the request cap ({MAX_REQUESTS}) was reached: some rows are not checked")
+    return {"repo": repo, "now": now.isoformat(timespec="seconds"), "today": now.astimezone().date().isoformat(), "default_branch": default_name, "default_oid": default_oid,
+            "prs": open_prs, "files": {str(k): v for k, v in files.items()},
+            "docs": {str(k): v for k, v in docs.items()}, "runs": {str(k): v for k, v in runs.items()},
+            "overlap": {str(k): v for k, v in overlap.items()}, "maintainers": sorted(map(str, maintainers)),
+            "pages": local_pages(), "local_commit": git("rev-parse", "-q", "--verify", "HEAD", cwd=root).stdout.strip(),
+            "requests": api.count, "notes": notes}
+
+
+def local_pages() -> list[dict]:
+    """Every doc of the local checkout with the fields "Your pages" reads."""
+    out = []
+    for rel in sorted(tracked_md()):
+        if not is_article(rel):
+            continue
+        fm = split_frontmatter(read(rel))[0]
+        if not isinstance(fm, dict) or not fm:
+            continue
+        due = review_due(fm)
+        out.append({"path": rel, "status": fm.get("status"), "owners": owners_of(fm), "signoff": approval_level(fm),
+                    "review_by": due.isoformat() if due else None,
+                    "title": str(fm.get("title") or "")})
+    return out
+
+
+# --- facts --------------------------------------------------------------------------------------------
+
+def t(s: str | None) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+    except ValueError:
+        return None
+
+
+def login(node) -> str:
+    return str(((node or {}).get("author") or {}).get("login") or "") if isinstance(node, dict) else ""
+
+
+def is_bot(node) -> bool:
+    a = (node or {}).get("author") or (node or {}).get("actor") or {}
+    return a.get("__typename") == "Bot" or str(a.get("login") or "").endswith("[bot]")
+
+
+def ci_checks(pr: dict) -> list:
+    """The check runs of the brain's ci workflow on the head; never the rollup's overall state."""
+    commits = (pr.get("commits") or {}).get("nodes") or [{}]
+    roll = ((commits[-1].get("commit") or {}).get("statusCheckRollup") or {}).get("contexts") or {}
+    return [c for c in roll.get("nodes") or [] if c.get("__typename") == "CheckRun"
+            and ((((c.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name")) == CI_WORKFLOW]
+
+
+def ci_state(pr: dict, runs: list | None) -> tuple[str, str]:
+    """(fail | pass | running | waiting | none | not checked, reason when none)."""
+    checks = ci_checks(pr)
+    if any(c.get("conclusion") in FAILED for c in checks):
+        return "fail", ""
+    if checks:
+        if any(c.get("conclusion") is None for c in checks):
+            return "running", ""
+        return ("pass", "") if any(c.get("conclusion") == "SUCCESS" for c in checks) else ("none", "unknown")
+    if runs is None:
+        return NOT_CHECKED, ""
+    ci = [r for r in runs if r.get("name") == CI_WORKFLOW]
+    if any("action_required" in (r.get("conclusion") or "", r.get("status") or "") for r in ci):
+        return "waiting", ""
+    return "none", "no-record" if not runs else ""
+
+
+class People:
+    """Logins to initials (the people map); a login without an entry is shown as itself.
+    ROSTER: whether schema.local.yaml has a people map (default: whether MAPPING is not empty); a map
+    that holds only the viewer's own `--as` or `km.initials` is no roster."""
+
+    def __init__(self, mapping: dict[str, str], roster: bool | None = None):
+        self.map = {str(k).lower(): str(v) for k, v in mapping.items()}
+        self.roster = bool(self.map) if roster is None else roster
+
+    def __call__(self, who: str) -> str:
+        return self.map.get(who.lower(), who) if who else ""
+
+    def initials(self, who: str) -> str | None:
+        """The initials the people map gives a login; None for a login it lacks (never the login itself)."""
+        return self.map.get(who.lower()) if who else None
+
+
+MEMBERS = ("OWNER", "MEMBER", "COLLABORATOR")    # without a people map, approvals that count for A7
+
+
+def approvals(latest: list, author_login: str, who: People) -> tuple[list[str], list[str]]:
+    """The latest APPROVED reviews (but the author's) as (counted, not counted). Counted: a login the
+    people map gives initials (shown as those); without a people map, a login whose authorAssociation
+    is OWNER, MEMBER or COLLABORATOR (shown as @login, no initials known). Everything else, an outsider
+    on a public repository or a login that only looks like initials, is not counted and shown as @login."""
+    counted, other = set(), set()
+    for r in latest:
+        lg = login(r)
+        if r.get("state") != "APPROVED" or not lg or lg.lower() == author_login.lower():
+            continue
+        if ini := who.initials(lg):
+            counted.add(ini)
+        elif not who.roster and not is_bot(r) and r.get("authorAssociation") in MEMBERS:
+            counted.add("@" + lg)
+        else:
+            other.add("@" + lg)
+    return sorted(counted), sorted(other)
+
+
+def facts(pr: dict, snap: dict, who: People) -> dict:
+    n = str(pr["number"])
+    author = who(login(pr))
+    labels = sorted({str(x.get("name")) for x in (pr.get("labels") or {}).get("nodes") or []})
+    mergeable = pr.get("mergeable")
+    conflict = True if mergeable == "CONFLICTING" else False if mergeable == "MERGEABLE" else None
+    files = snap["files"].get(n)
+    docs = snap["docs"].get(n)
+    overlap = snap["overlap"].get(n)
+    paths = {f["filename"] for f in files} | {f["previous_filename"] for f in files if f.get("previous_filename")} \
+        if files is not None else None
+    if conflict and overlap is not None:     # the PR's files (but indexes) the default branch changed too
+        index_only, conflict_pages = not overlap, sorted(overlap)
+    else:
+        index_only, conflict_pages = False, []
+    ci, reason = ci_state(pr, snap["runs"].get(n))
+    controls = sorted(p for p in (paths or ()) if control(p, SCHEMA, terms_file(SCHEMA)))
+    if ci == "none" and not reason:
+        reason = "conflict" if conflict else "control-file" if controls else "unknown"
+    live_docs = [d for d in docs or [] if d.get("status") not in ("superseded", "obsolete")]
+    human_open = sorted(d["path"] for d in live_docs if d["level"] == "human" and not d["signed"])
+    if docs is None:
+        human_open = [NOT_CHECKED]
+    nodes = lambda key: [x for x in (pr.get(key) or {}).get("nodes") or [] if isinstance(x, dict)]
+    timeline = nodes("timelineItems")
+    requested = sorted({who(str((r.get("requestedReviewer") or {}).get("login") or
+                                ("team:" + str((r.get("requestedReviewer") or {}).get("slug") or "")))) for r in nodes("reviewRequests")})
+    req_events = {}
+    for e in timeline:
+        if e.get("__typename") == "ReviewRequestedEvent" and (lg := (e.get("requestedReviewer") or {}).get("login")):
+            req_events[who(lg)] = max(filter(None, [req_events.get(who(lg)), t(e.get("createdAt"))]), default=None)
+    reviews = nodes("reviews")
+    reviewers = {who(login(r)) for r in reviews if not is_bot(r)}
+    asked = sorted((set(requested) | set(req_events) | reviewers) - {author, ""})
+    latest = nodes("latestReviews")
+    approved, approved_other = approvals(latest, login(pr), who)
+    changes = sorted({who(login(r)) for r in latest if r.get("state") == "CHANGES_REQUESTED"} - {author})
+    threads, said = [], []          # said: (who, when) of every non-bot comment, review and review comment
+    for th in nodes("reviewThreads"):
+        first = ((th.get("first") or {}).get("nodes") or [{}])[0]
+        last = ((th.get("last") or {}).get("nodes") or [{}])[-1]
+        threads.append({"resolved": bool(th.get("isResolved")), "first": who(login(first)), "last": who(login(last)),
+                        "url": first.get("url") or pr.get("url")})
+        said += [(who(login(x)), t(x.get("createdAt"))) for x in (first, last) if isinstance(x, dict) and not is_bot(x)]
+    open_threads = [x for x in threads if not x["resolved"] and x["last"] != author]
+    comments = nodes("comments")
+    commenters = sorted({who(login(c)) for c in comments if not is_bot(c)} - {author, ""})
+    commit = (((pr.get("commits") or {}).get("nodes") or [{}])[-1].get("commit") or {})
+    pushes = [t(commit.get("committedDate"))]
+    pushes += [t(e.get("createdAt")) for e in timeline if e.get("__typename") == "HeadRefForcePushedEvent" and not is_bot(e)]
+    last_push = max(filter(None, pushes), default=None)
+    said += [(who(login(c)), t(c.get("createdAt"))) for c in comments if not is_bot(c)]
+    said += [(who(login(r)), t(r.get("submittedAt"))) for r in reviews if not is_bot(r)]
+    mine = [last_push] + [at for w, at in said if w == author]
+    last_author = max(filter(None, mine), default=None)
+    # rule A: a requested reviewer who said something after the author's last push, last comment and
+    # the request to them has answered; the next step is the author's
+    answered = sorted(r for r in requested if (lr := max((at for w, at in said if w == r and at), default=None))
+                      and all(lr > x for x in (last_author, req_events.get(r)) if x))
+    news = [(t(x.get(k)), who(login(x)), x.get("url")) for x, k in [(c, "createdAt") for c in comments] + [(r, "submittedAt") for r in reviews]
+            if who(login(x)) not in (author, "") and not is_bot(x) and t(x.get(k)) and (last_author is None or t(x.get(k)) > last_author)]
+    news.sort(key=lambda z: (z[0], z[1]))
+    body = pr.get("body") or ""
+    marks = re.findall(r"Last reviewed:\s*`?([0-9a-f]{7,64})", body)
+    head = str(pr.get("headRefOid") or "")
+    prepared = any(lb.startswith("km:") for lb in labels) and bool(marks) and head.startswith(marks[-1])
+    ready_counts, ready_why = label_counts(pr, labels)
+    failed = next((c.get("detailsUrl") for c in ci_checks(pr) if c.get("conclusion") in FAILED), None)
+    run_url = next((r.get("url") for r in snap["runs"].get(n) or [] if r.get("name") == CI_WORKFLOW), None)
+    owners = sorted({o for d in live_docs for o in d.get("owners") or []})
+    return {"number": pr["number"], "title": str(pr.get("title") or ""), "url": str(pr.get("url") or ""), "repo": snap["repo"],
+            "author": author, "draft": bool(pr.get("isDraft")), "created": pr.get("createdAt"),
+            "base_is_default": pr.get("baseRefName") == snap.get("default_branch"),
+            "labels": labels, "conflict": conflict, "conflict_index_only": bool(conflict and index_only),
+            "conflict_pages": conflict_pages, "ci": ci, "ci_none_reason": reason if ci == "none" else "",
+            "controls": controls, "human_open": human_open, "requested": requested, "asked": asked,
+            "approved_by_reviewer": approved, "approved_not_counted": approved_other,
+            "doc_owners": {d["path"]: list(d.get("owners") or []) for d in live_docs}, "changes_requested": changes, "threads": threads,
+            "threads_open": open_threads, "last_author_activity": last_author.isoformat() if last_author else None,
+            "new_from_others": [{"who": w, "at": a.isoformat(), "url": u} for a, w, u in news],
+            "prepared": prepared, "ready_counts": ready_counts, "ready_why": ready_why,
+            "request_times": {k: v.isoformat() for k, v in sorted(req_events.items()) if v},
+            "last_push": last_push.isoformat() if last_push else None, "answered": answered,
+            "pages_unread": any(not x.get("read", True) for x in live_docs), "overlap_unread": overlap is None,
+            "commenters": commenters, "failed_check_url": failed, "run_url": run_url, "owners": owners}
+
+
+def label_counts(pr, labels) -> tuple[bool, str]:
+    """Whether the km:ready label counts here: only when a person other than the author applied it last,
+    the first way `km ready` accepts it. Set by the author, a bot or an app, `km ready` reads the levels
+    at the base and the head, the index text and the trees, which this page does not: such a label does
+    not count here, and the row says that `km ready` decides. Not seen here: a person who set the label
+    through an app (`km ready` reads that from the REST events, this page from GraphQL actors only)."""
+    if READY not in labels:
+        return False, "no label"
+    events = [e for e in (pr.get("timelineItems") or {}).get("nodes") or []
+              if e.get("__typename") in ("LabeledEvent", "UnlabeledEvent") and (e.get("label") or {}).get("name") == READY]
+    if not events or events[-1].get("__typename") != "LabeledEvent":
+        return False, "who applied the label could not be read"
+    actor, author = str((events[-1].get("actor") or {}).get("login") or "").lower(), login(pr).lower()
+    if not (actor and author) or GHOST in (actor, author):
+        return False, "who applied the label is unknown"
+    if actor != author and not is_bot(events[-1]):
+        return True, "applied by another person"
+    return False, "set by the author, a bot or an app"
+
+
+# --- signals ------------------------------------------------------------------------------------------
+
+def days(snap_now: dt.datetime, since: str | None) -> int | None:
+    s = t(since)
+    return None if s is None else max(0, (snap_now - s).days)
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def author_matches(f: dict, now: dt.datetime) -> list[dict]:
+    """Every author rule that matches, in the order of precedence (A1..A7, W1, A8, A9, W2, W3)."""
+    m, url = [], f["url"]
+    if f["conflict"] is True and not f["conflict_index_only"]:
+        n = len(f["conflict_pages"])
+        m.append(sig("A1", f"Conflict with the default branch in {plural(n, 'page')}" if n else "Conflict with the default branch",
+                     "Someone changed the same page. Ask Claude `/km sync`, accept the rebase and check the pages it names.", url))
+    if f["ci"] == "fail":
+        m.append(sig("A2", "The check failed",
+                     "Open the failed check, then ask Claude `/km validate` on this branch and fix what it lists.",
+                     f["failed_check_url"] or url + "/checks"))
+    if f["changes_requested"] or f["threads_open"]:
+        n = len(f["threads_open"])
+        line = f"{plural(n, 'review comment')} {'is' if n == 1 else 'are'} open" if n else \
+            f"{', '.join(f['changes_requested'])} requested changes"
+        m.append(sig("A3", line, "Ask Claude: work the review comments of this PR (`/km pr`). It answers and resolves each one.",
+                     f["threads_open"][0]["url"] if f["threads_open"] else url))
+    if f["answered"]:
+        names = ", ".join(f["answered"])
+        m.append(sig("A4", f"{names} answered your review request since your last push",
+                     "Read it. If it asks for a change, make it and push; if not, answer.",
+                     next((x["url"] for x in reversed(f["new_from_others"]) if x["who"] in f["answered"]), None) or url))
+    elif f["new_from_others"]:
+        whos = sorted({x["who"] for x in f["new_from_others"]})
+        m.append(sig("A4", f"New comment from {', '.join(whos)} since your last push",
+                     "Read it. If it asks for a change, make it and push; if not, answer.", f["new_from_others"][-1]["url"] or url))
+    if not f["prepared"]:
+        m.append(sig("A5", "Not prepared for the merge", "Ask Claude `/km pr` on this branch: review, sign-off where an AI may, label.", url))
+    if f["human_open"] and not f["asked"] and READY not in f["labels"]:
+        if f["human_open"] == [NOT_CHECKED]:
+            line = "Pages may need a person's sign-off (files not checked) and nobody was asked"
+        else:
+            n = len(f["human_open"])
+            line = f"{plural(n, 'page')} {'needs' if n == 1 else 'need'} a person's sign-off and nobody was asked"
+        owners = [o for o in f["owners"] if o != f["author"]]
+        m.append(sig("A6", line, "Request a review from a colleague who knows the subject"
+                     + (f" (the page's owner: {', '.join(owners)})." if owners else " (the page's owner first)."), url))
+    if f["human_open"] and f["human_open"] != [NOT_CHECKED] and (f["approved_by_reviewer"] or f["approved_not_counted"]):
+        m.append(a7(f, url))
+    if pending := [r for r in f["requested"] if r not in f["answered"]]:
+        w = [(r, waited(f, r, now)) for r in pending]
+        d = max((x for _, x in w if x is not None), default=None)
+        late = d is not None and d > NUDGE_DAYS
+        names = ", ".join(r for r, _ in w)
+        m.append(sig("W1", f"Waits for {names}" + (f" since {plural(d, 'day')}" if d is not None else "") + (" (overdue)" if late else ""),
+                     f"Remind {names}." if late else "", url))
+    if f["conflict_index_only"]:
+        m.append(sig("A8", "Update your branch (only the generated index conflicts)",
+                     "Ask Claude `/km sync` and accept the rebase; for the index take the default branch's file, then `km gen-index`.", url))
+    if f["ci"] == "none" and f["conflict"] is False:
+        if f["ci_none_reason"] == "control-file":
+            todo = f"A maintainer must start the check: this PR changes {f['controls'][0]}."
+        else:
+            todo = "Push again, or close and reopen the PR, to start the check."
+        m.append(sig("A9", "No check result for your last push", todo, url + "/checks"))
+    if READY in f["labels"] and f["ci"] == "pass" and f["conflict"] is False and f["prepared"]:
+        m.append(sig("W2", "Ready: waits for the maintainer's merge" if f["ready_counts"] else
+                     "Labelled ready: waits for the maintainer, `km ready` decides", "", url))
+    if f["ci"] == "waiting":
+        m.append(sig("W3", "The check waits for a maintainer's approval", "", url))
+    return m
+
+
+def a7(f: dict, url: str) -> dict:
+    """A7: a counted approval names initials for `km approve --by` (preferring a page that person owns);
+    an approver the people map lacks is shown as @login and gets no `--by`."""
+    counted, other = f["approved_by_reviewer"], f["approved_not_counted"]
+    extra = f" ({', '.join(other)} approved too, not in the people map: no sign-off)" if other else ""
+    named = [x for x in counted if not x.startswith("@")]
+    owns = lambda who, p: who in f["doc_owners"].get(p, [])
+    if named:
+        by = next((x for x in named if any(owns(x, p) for p in f["human_open"])), named[0])
+        doc = next((p for p in f["human_open"] if owns(by, p)), f["human_open"][0])
+        return sig("A7", f"{', '.join(counted)} approved; the sign-off is not in the page yet{extra}",
+                   f"Ask Claude: `km approve {doc} --by {by}`, commit it on its own, push.", url)
+    if counted:      # no people map: a member's approval, its initials unknown
+        return sig("A7", f"{', '.join(counted)} approved; the sign-off is not in the page yet{extra}",
+                   f"No people map gives {counted[0]}'s initials: ask them, then ask Claude: "
+                   f"`km approve {f['human_open'][0]} --by INITIALS`, commit it on its own, push.", url)
+    return sig("A7", f"{', '.join(other)} approved, not in the people map: no sign-off",
+               "Ask a colleague in the people map to review; an approval from a login outside it is not recorded.", url)
+
+
+def other_matches(f: dict, v: str, maintainer: bool, now: dt.datetime) -> list[dict]:
+    """The rules for a viewer who is not the author: R1, R2, M2, M1, R3, W4."""
+    m, url = [], f["url"]
+    if v in f["requested"] and v not in f["answered"]:
+        d = waited(f, v, now)
+        m.append(sig("R1", f"{f['author']} asks for your review" + (f" ({plural(d, 'day')})" if d is not None else ""),
+                     "Read the changed pages. Right: approve on GitHub. Not right: comment on the line.", url + "/files"))
+    answered = [x for x in f["threads"] if not x["resolved"] and x["first"] == v and x["last"] != v]
+    if answered:
+        n = len(answered)
+        m.append(sig("R2", f"{n} of your review comments got an answer", "Check each answer; resolve the thread or reply.", answered[0]["url"]))
+    if maintainer:
+        m += merge_matches(f)
+    engaged = v in f["asked"] or v in f["commenters"] or any(x["first"] == v for x in f["threads"])
+    if v in f["owners"] and not engaged:
+        m.append(sig("R3", "A PR changes a page you own", "Have a look; say so in the PR if something is wrong.", url + "/files"))
+    if v in f["answered"]:
+        m.append(sig("W5", f"You answered; waits for {f['author']}", "", url))
+    waiting = [x for x in f["threads"] if not x["resolved"] and x["first"] == v and x["last"] == v]
+    if waiting and not answered:
+        m.append(sig("W4", f"You commented; waits for {f['author']}", "", url))
+    return m
+
+
+def waited(f: dict, r: str, now: dt.datetime) -> int | None:
+    """Days reviewer R has been waited for: since the later of the request to R and the author's last push."""
+    since = [x for x in (t(f["request_times"].get(r)), t(f["last_push"])) if x]
+    return days(now, max(since).isoformat()) if since else days(now, f["last_author_activity"])
+
+
+def mergeable(f: dict) -> bool:
+    """Labelled km:ready, the check passed, no conflict, on the default branch, prepared."""
+    return READY in f["labels"] and f["ci"] == "pass" and f["conflict"] is False and f["base_is_default"] and f["prepared"]
+
+
+def ready_to_merge(f: dict) -> bool:
+    return f["ready_counts"] and mergeable(f)
+
+
+def merge_matches(f: dict) -> list[dict]:
+    """A maintainer's rules M2, then M1 or M3, for any pull request, their own too."""
+    m, url = [], f["url"]
+    if f["ci"] == "waiting" or (f["ci"] == "none" and f["ci_none_reason"] == "control-file"):
+        m.append(sig("M2", "The check waits for your approval",
+                     f"Look at {f['controls'][0] if f['controls'] else 'the changed files'}, then Approve and run.", f["run_url"] or url))
+    if ready_to_merge(f):
+        m.append(sig("M1", "Ready to merge", "Merge (rebase).", url))
+    elif mergeable(f):
+        m.append(sig("M3", "Labelled ready by its author, a bot or an app",
+                     f"Run `km ready {f['repo']} {f['number']}`; merge (rebase) only if it says the label counts.", url))
+    return m
+
+
+def sig(sid: str, line: str, todo: str, link: str) -> dict:
+    return {"id": sid, "line": line, "todo": todo, "link": link}
+
+
+def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
+    """The one row of a pull request for viewer V: the first matching rule, up to three later ones as chips."""
+    if f["draft"]:
+        return None
+    if f["author"] == v:
+        m = author_matches(f, now)
+        if maintainer and m and m[0]["id"] in ("W2", "W3"):     # the maintainer's own PR: the merge or approval is theirs
+            own = {x["id"]: x for x in merge_matches(f)}
+            m[0] = (own.get("M2") if m[0]["id"] == "W3" else own.get("M1") or own.get("M3")) or m[0]   # else: not on the default branch
+    else:
+        m = other_matches(f, v, maintainer, now)
+    if not m:
+        return None
+    first = m[0]
+    group = "wait" if first["id"].startswith("W") else "turn"
+    notes = []
+    if f["conflict"] is None and f["author"] == v:
+        notes.append("merge state not checked")
+    if f["ci"] == NOT_CHECKED:
+        notes.append("check not checked")
+    if f["human_open"] == [NOT_CHECKED]:
+        notes.append("files not checked")
+    elif f["pages_unread"] and f["author"] == v:
+        notes.append("pages not checked")
+    if f["conflict"] and f["overlap_unread"] and f["author"] == v:
+        notes.append("conflict kind not checked")
+    if READY in f["labels"] and not f["ready_counts"]:
+        notes.append("km:ready not set by another person: `km ready` decides")
+    return {"group": group, "id": first["id"], "number": f["number"], "title": f["title"], "author": f["author"],
+            "yours": f["author"] == v, "line": first["line"], "todo": first["todo"], "link": first["link"],
+            "age_days": days(now, f["created"]), "also": [x["line"] for x in m[1:4]], "notes": notes}
+
+
+def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str) -> list[dict]:
+    """D1, D2, D3 and D5. D4 (a page that calls a pull request open which was merged) is not implemented:
+    it needs the state of every pull request a page names, which the page does not read."""
+    rows = []
+    for p in pages:
+        if v not in p.get("owners", []):
+            continue
+        due = dt.date.fromisoformat(p["review_by"]) if p.get("review_by") else None
+        link = f"https://github.com/{repo}/blob/{urllib.parse.quote(branch)}/{urllib.parse.quote(p['path'])}"
+        base = {"group": "pages", "path": p["path"], "title": p.get("title", ""), "link": link}
+        if p.get("status") == SERVED_STATUS and due and due < today:
+            rows.append({**base, "id": "D1", "line": f"Review overdue since {due.isoformat()}",
+                         "todo": "Read the page. Still true: ask Claude to re-review and sign it off. Not true: update it in a PR.",
+                         "sort": (0, due.isoformat(), p["path"])})
+        elif p.get("status") == SERVED_STATUS and due and (due - today).days <= DUE_SOON_DAYS:
+            rows.append({**base, "id": "D2", "line": f"Review due on {due.isoformat()}", "todo": "",
+                         "sort": (2, due.isoformat(), p["path"])})
+        elif p.get("status") == "review":
+            ai = p.get("signoff") == "ai"
+            rows.append({**base, "id": "D3", "line": f"Waits for sign-off (level {p.get('signoff')})",
+                         "todo": f"Ask Claude `/km review {p['path']}`." if ai else "Ask a colleague to review it.",
+                         "sort": (1, "", p["path"])})
+        elif p.get("status") == "draft":
+            rows.append({**base, "id": "D5", "line": "Still a draft", "todo": "Finish it and set it to review in a PR, or retire it.",
+                         "sort": (3, "", p["path"])})
+    rows.sort(key=lambda r: r.pop("sort"))
+    return rows
+
+
+def run_day(snap: dict, now: dt.datetime) -> dt.date:
+    """The date "Your pages" counts from: the local date of the run that read the data, kept in the
+    snapshot so a page renders the same anywhere; an older snapshot without it: the local date here."""
+    try:
+        return dt.date.fromisoformat(snap["today"])
+    except (KeyError, TypeError, ValueError):
+        return now.astimezone().date()
+
+
+def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pages: bool = True,
+          roster: bool | None = None) -> dict:
+    """The rows of one viewer's page, from a snapshot. OWN_PAGES: whether the viewer's initials are known
+    (else "Your pages" is not checked). ROSTER: whether schema.local.yaml has a people map (see People;
+    default: whether PEOPLE is not empty)."""
+    who = People(people, roster)
+    now = t(snap["now"])
+    facts_all = [facts(p, snap, who) for p in snap["prs"] if isinstance(p, dict) and type(p.get("number")) is int]
+    is_maint = viewer in {who(m) for m in maintainers}
+    rows = [r for f in facts_all if (r := pr_rows(f, viewer, is_maint, now))]
+    order = {"M1": 0, "M2": 0, "M3": 0, "R1": 1, "R2": 1}
+    turn = sorted((r for r in rows if r["group"] == "turn"),
+                  key=lambda r: (order.get(r["id"], 2), -(r["age_days"] or 0), r["number"]))
+    wait = sorted((r for r in rows if r["group"] == "wait"), key=lambda r: (-(r["age_days"] or 0), r["number"]))
+    drafts = []
+    for f in facts_all:
+        if f["draft"] and f["author"] == viewer:
+            chips = (["conflict"] if f["conflict"] else []) + (["check failed"] if f["ci"] == "fail" else [])
+            drafts.append({"number": f["number"], "title": f["title"], "link": f["url"],
+                           "age_days": days(now, f["created"]), "also": chips})
+    pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"]) if own_pages else []
+    notes = list(snap["notes"])
+    if own_pages and snap.get("default_oid") and snap.get("local_commit") != snap["default_oid"]:
+        notes.append(f"\"Your pages\" reads this copy at {str(snap.get('local_commit'))[:8]}, not the default branch on GitHub "
+                     f"({snap['default_oid'][:8]}): `km sync` brings it up to date")
+    if unknown := sum(1 for f in facts_all if f["conflict"] is None):
+        notes.append(f"GitHub had not yet computed whether {plural(unknown, 'pull request')} conflict "
+                     "(it does so after the default branch moves): run again in a minute")
+    return {"viewer": viewer, "own_pages": own_pages, "repo": snap["repo"], "now": snap["now"], "requests": snap["requests"],
+            "notes": notes, "turn": turn, "wait": wait, "pages": pages, "drafts": drafts}
+
+
+# --- the page -----------------------------------------------------------------------------------------
+
+CSS = """
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2330;--muted:#5d6878;--line:#dfe3ea;--turn:#b3261e;--turn-bg:#fdeceb;
+--wait:#8a5a00;--wait-bg:#fdf3dc;--page:#1f5fa8;--page-bg:#e8f1fb;--chip:#eef0f4}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e8ebf0;--muted:#9aa5b5;--line:#2f3540;
+--turn:#ff8a80;--turn-bg:#3a1f1d;--wait:#f2c46a;--wait-bg:#3a2f17;--page:#8fc0ff;--page-bg:#1a2b40;--chip:#2a2f39}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px 16px 48px}
+header h1{font-size:22px;margin:8px 0 4px}header p{margin:0;color:var(--muted);font-size:14px}
+.counts{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 8px}
+.count{flex:1 1 160px;border-radius:10px;padding:12px 14px;text-decoration:none}
+.count b{display:block;font-size:28px;line-height:1.1}.count span{font-size:14px}
+.c-turn{background:var(--turn-bg);color:var(--turn)}.c-wait{background:var(--wait-bg);color:var(--wait)}
+.c-page{background:var(--page-bg);color:var(--page)}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:28px 0 8px}
+.row{display:block;background:var(--card);border:1px solid var(--line);border-left-width:5px;border-radius:10px;
+padding:12px 14px;margin:8px 0;color:inherit;text-decoration:none}
+.row:hover{border-color:var(--muted)}
+.turn{border-left-color:var(--turn)}.wait{border-left-color:var(--wait)}.page{border-left-color:var(--page)}
+.what{font-weight:650}.num{color:var(--muted);font-weight:500;margin-right:6px}
+.meta{color:var(--muted);font-size:14px;margin-top:2px}
+.do{margin-top:8px}.do::before{content:"\\2192\\00a0";color:var(--muted)}
+code{background:var(--chip);border-radius:4px;padding:1px 5px;font-size:14px}
+.chips{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+.chip{background:var(--chip);color:var(--muted);border-radius:999px;padding:2px 10px;font-size:13px}
+.empty{color:var(--muted)}details{margin-top:20px;color:var(--muted)}
+table{border-collapse:collapse;width:100%;background:var(--card)}td,th{border:1px solid var(--line);padding:6px 10px;text-align:left}
+footer{margin-top:28px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:12px}
+"""
+
+
+# no script, nothing fetched; the page's own <style> only. Links still open on a click.
+CSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+
+
+def esc(s) -> str:
+    return html.escape(str(s), quote=True)
+
+
+def text(s: str) -> str:
+    """Escaped, with `code` spans as <code>."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", esc(s))
+
+
+def href(link: str) -> str:
+    return esc(link) if re.match(r"https://", link or "") else "#"
+
+
+def row_html(r: dict, cls: str) -> str:
+    num = f'<span class="num">#{esc(r["number"])}</span>' if "number" in r else ""
+    if "number" in r:
+        meta = r["title"] + (", yours" if r.get("yours") else f", by {r['author']}") + \
+            (f", {plural(r['age_days'], 'day')} old" if r.get("age_days") is not None else "")
+    else:
+        meta = r["path"]
+    chips = [f"also: {c}" for c in r.get("also", [])] + [f"{c}" for c in r.get("notes", [])]
+    return (f'<a class="row {cls}" href="{href(r["link"])}"><div class="what">{num}{esc(r["line"])}</div>'
+            f'<div class="meta">{esc(meta)}</div>'
+            + (f'<div class="do">{text(r["todo"])}</div>' if r.get("todo") else "")
+            + (f'<div class="chips">{"".join(f"<span class=chip>{esc(c)}</span>" for c in chips)}</div>' if chips else "")
+            + "</a>")
+
+
+def section(title: str, anchor: str, rows: list, cls: str) -> str:
+    body = "".join(row_html(r, cls) for r in rows) or '<p class="empty">Nothing to do.</p>'
+    return f'<h2 id="{anchor}">{esc(title)}</h2>{body}'
+
+
+def stamp(now: str) -> str:
+    when = t(now)
+    return when.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if when else now
+
+
+def render(page: dict, brain: str) -> str:
+    v = page["viewer"]
+    counts = "".join(f'<a class="count c-{c}" href="#{a}"><b>{len(page[k])}</b><span>{esc(lbl)}</span></a>'
+                     for k, c, a, lbl in (("turn", "turn", "turn", "your turn"), ("wait", "wait", "wait", "waiting on others"),
+                                          ("pages", "page", "pages", "your pages")))
+    pages = section("Your pages", "pages", page["pages"], "page") if page["own_pages"] else \
+        '<h2 id="pages">Your pages</h2><p class="empty">Not checked: give your initials with <code>--as</code>, or add the people map.</p>'
+    drafts = ""
+    if page["drafts"]:
+        drafts = (f'<details><summary>Your drafts ({len(page["drafts"])})</summary>'
+                  + "".join(row_html({**d, "line": "Draft", "author": v, "yours": True, "todo": "Drafts raise no tasks."}, "")
+                            for d in page["drafts"]) + "</details>")
+    notes = "".join(f"<p>Note: {esc(n)}</p>" for n in page["notes"])
+    return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" + CSP +
+            f"<title>{esc(brain)}: what waits for {esc(v)}</title><style>{CSS}</style></head><body><main>"
+            f"<header><h1>{esc(brain)}: what waits for {esc(v)}</h1>"
+            f"<p>Data as of {esc(stamp(page['now']))}, {esc(page['requests'])} requests. Refresh: <code>km dashboard --open</code></p></header>"
+            f'<div class="counts">{counts}</div>'
+            + section("Your turn", "turn", page["turn"], "turn") + section("Waiting on others", "wait", page["wait"], "wait")
+            + pages + drafts
+            + f"<footer>{notes}<p>Every line is the result of a fixed rule over GitHub and frontmatter data. Nothing here is "
+              "judged by an AI, and nothing here says whether a page is correct. Rules: <code>km dashboard --help</code>.</p>"
+              "</footer></main></body></html>\n")
+
+
+def render_index(pages: list[dict], brain: str, snap: dict) -> str:
+    def oldest(p):
+        return max((r["age_days"] or 0 for r in p["turn"]), default=-1)
+    rows = sorted(pages, key=lambda p: (-oldest(p), p["viewer"]))
+    body = "".join(f'<tr><td><a href="{esc(file_name(p["viewer"]))}">{esc(p["viewer"])}</a></td><td>{len(p["turn"])}</td>'
+                   f'<td>{len(p["wait"])}</td><td>{len(p["pages"])}</td>'
+                   f'<td>{"" if oldest(p) < 0 else plural(oldest(p), "day")}</td></tr>' for p in rows)
+    return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" + CSP +
+            f"<title>{esc(brain)}: the team</title><style>{CSS}</style></head><body><main>"
+            f"<header><h1>{esc(brain)}: the team</h1><p>Data as of {esc(stamp(snap['now']))}, {esc(snap['requests'])} requests.</p></header>"
+            "<table><tr><th>Person</th><th>Your turn</th><th>Waiting</th><th>Pages</th><th>Oldest turn</th></tr>"
+            f"{body}</table></main></body></html>\n")
+
+
+def file_name(viewer: str) -> str:
+    return re.sub(r"[^\w.-]", "_", viewer) + ".html"
+
+
+# --- command ------------------------------------------------------------------------------------------
+
+def people_map() -> dict[str, str]:
+    p = SCHEMA.get("people")
+    return {str(k): str(v) for k, v in p.items()} if isinstance(p, dict) else {}
+
+
+def open_file(path: Path) -> None:
+    if sys.platform == "darwin":
+        subprocess.run(["open", str(path)], check=False)
+    elif os.name == "nt":
+        os.startfile(str(path))   # noqa: S606 - the page this command wrote
+    else:
+        subprocess.run(["xdg-open", str(path)], check=False)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="km dashboard", allow_abbrev=False, description=__doc__.split("\n\n")[0],
+                                 epilog="Rules: " + RULES, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--as", dest="as_", metavar="INITIALS", help="the page for this person")
+    ap.add_argument("--all", action="store_true", help="one page per person in the people map, and index.html")
+    ap.add_argument("--out", metavar="DIR", help="where the pages go (default: dashboard/ in the git directory)")
+    ap.add_argument("--open", action="store_true", help="open the page after writing it")
+    ap.add_argument("--json", action="store_true", help="print the rows instead of writing HTML")
+    ap.add_argument("--repo", metavar="OWNER/NAME", help="the brain's GitHub repository (default: its upstream)")
+    ap.add_argument("--snapshot", metavar="FILE", help="render from a saved snapshot, without requests")
+    ap.add_argument("--save", metavar="FILE", help="also save the snapshot of this run")
+    a = ap.parse_args()
+    if why := SCHEMA_BROKEN or people_problem():
+        print(f"km dashboard: {why.splitlines()[0]}", file=sys.stderr)
+        return 1
+    root, people = ROOT, people_map()
+    if a.as_ and people and a.as_ not in people.values():
+        ap.error(f"--as {a.as_}: not in the people map of schema.local.yaml")
+    initials = a.as_ or git("config", "--get", "km.initials", cwd=root).stdout.strip()
+    if a.all and not people:
+        ap.error("--all needs the people map (people: in schema.local.yaml)")
+    if a.snapshot:
+        try:
+            snap = json.loads(Path(a.snapshot).read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            snap = None
+        if not isinstance(snap, dict) or not all(k in snap for k in ("repo", "now", "default_branch", "prs", "files", "docs", "runs", "overlap", "notes", "requests")):
+            ap.error(f"--snapshot {a.snapshot}: not a snapshot km dashboard --save wrote")
+    else:
+        up = find_upstream(root, offline=True)
+        repo = a.repo or ("/".join(r) if up and (r := github_repo(up.url)) else None)
+        if not repo or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            ap.error("the brain's GitHub repository is unknown: give --repo OWNER/NAME")
+        me = ""
+        if not a.all and not (a.as_ and a.as_ in people.values()):    # who is asking: a login to match PR authors
+            res = gh_run("api", "user", "--jq", ".login", timeout=TIMEOUT)
+            me = res.stdout.decode("utf-8", errors="replace").strip() if res is not None and not res.returncode else ""
+            if not me:
+                print("km dashboard: could not ask GitHub who you are (`gh auth status`)", file=sys.stderr)
+                return GITHUB_UNREAD
+        snap = collect(root, repo, dt.datetime.now(dt.timezone.utc))
+        if snap is None:
+            print("km dashboard: the open pull requests could not be read; no page written", file=sys.stderr)
+            return GITHUB_UNREAD
+        snap["viewer_login"] = me
+        snap["requests"] += 1 if me else 0
+        if a.save:
+            Path(a.save).write_text(json.dumps(snap, indent=1, sort_keys=True, default=str), encoding="utf-8")
+    maintainers = snap.get("maintainers") or []
+    if a.all:
+        viewers = [(v, True) for v in sorted(set(people.values()))]
+    elif a.as_ and a.as_ in people.values():
+        viewers = [(a.as_, True)]
+    else:
+        me = snap.get("viewer_login") or ""
+        if not me:
+            ap.error("the snapshot names no viewer: give --as INITIALS with a people map")
+        if People(people)(me) != me:
+            viewers = [(People(people)(me), True)]
+        elif initials:
+            people = {**people, me: initials}
+            viewers = [(initials, True)]
+        else:
+            viewers = [(me, False)]
+    pages = [build(snap, v, people, maintainers, own, roster=bool(people_map())) for v, own in viewers]
+    if a.json:
+        print(json.dumps(pages if a.all else pages[0], indent=1, sort_keys=True))
+        return 0
+    out = Path(a.out) if a.out else git_path(root, "dashboard")
+    out.mkdir(parents=True, exist_ok=True)
+    brain = snap["repo"].split("/")[-1]
+    written = []
+    for p in pages:
+        f = out / file_name(p["viewer"])
+        f.write_text(render(p, brain), encoding="utf-8")
+        written.append(f)
+    if a.all:
+        f = out / "index.html"
+        f.write_text(render_index(pages, brain, snap), encoding="utf-8")
+        written.append(f)
+    for f in written:
+        print(f)
+    if len(pages) == 1:
+        p = pages[0]
+        print(f"km dashboard: {len(p['turn'])} your turn, {len(p['wait'])} waiting on others, {len(p['pages'])} your pages; "
+              f"{snap['requests']} requests", file=sys.stderr)
+    if a.open:
+        open_file(written[-1] if a.all else written[0])
+    return 0
+
+
+RULES = """
+Your turn (author, first match wins, later matches are chips; drafts raise nothing):
+  A1 conflict in content  A2 the ci check failed  A3 open review comments or changes requested
+  A4 a requested reviewer answered, or a comment from someone else, since your last push  A5 not prepared (no km: label or the
+  'Last reviewed:' line is not the head)  A6 pages need a person's sign-off and nobody was asked
+  A7 a reviewer approved, the sign-off is not in the page (only a login in the people map gets
+  `km approve --by INITIALS`; without a map an OWNER/MEMBER/COLLABORATOR counts, initials unknown;
+  any other approver is shown as @login, no sign-off)  [W1]  A8 only the generated index
+  conflicts  A9 no check result for the head (reason: no-record, conflict, control-file, unknown)
+Your turn (others): R1 your review is requested  R2 your review comments got an answer
+  R3 it changes a page you own  M1 ready to merge (maintainer; the km:ready label applied last by a
+  person other than the author)  M2 the check waits for approval  M3 as M1, but the label was set by
+  the author, a bot or an app: `km ready` decides, which reads the levels this page does not
+Waiting on others: W1 a review is requested (overdue after 5 days; counted from the later of the
+  request and the last push)  W2 labelled ready, waits for the merge  W3 the check waits for a maintainer
+  W4 you commented, waits for the author  W5 your review was requested and you answered (a comment,
+  review or review comment after the author's last push, last comment and the request): it waits
+  for the author, whose row says so (A4) and no longer waits for you (W1)
+Your pages (owner), against the local date of the run that read the data: D1 review_by passed
+  D2 review_by within 30 days  D3 status review  D5 status draft  (D4, a page naming a merged pull
+  request as open, is not implemented)
+Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option or
+  --as, a snapshot that cannot be read), 3 GitHub could not be read (who is signed in, or the open
+  pull requests): no page
+"""
+
+if __name__ == "__main__":
+    sys.exit(main())
