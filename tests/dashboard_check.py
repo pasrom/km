@@ -862,19 +862,27 @@ finally:
     d.people_map = d_map
 check(code == 0 and json.loads(out)["own_pages"] and json.loads(out)["viewer"] == "alice",
       f"a map entry alice: alice counts as mapped: the pages are checked ({code} {err.strip()})")
-def m_cli(**changes):     # the M rows of DAV's page from the command, with the people map of the fixture
+def m_cli(drop=(), notes=None, **changes):     # the M rows of DAV's page from the command, with the people map of the fixture
     d_map, d.people_map = d.people_map, lambda: PEOPLE
     try:
-        code, out, err = cli({**SNAP, **changes}, ("--as", "DAV"))
+        code, out, err = cli({k: v for k, v in {**SNAP, **changes}.items() if k not in drop}, ("--as", "DAV"))
     finally:
         d.people_map = d_map
+    if notes is not None and code == 0:
+        notes.extend(json.loads(out)["notes"])
     return sorted(x["id"] for g in ("turn", "wait") for x in json.loads(out)[g] if x["id"].startswith("M")) if code == 0 else err
 
 
 check(m_cli(maintainers=["dave"], maintainers_kind="logins") == M_ALL and m_cli(maintainers=["dave"], maintainers_kind="initials") == []
       and m_cli(maintainers=["DAV"], maintainers_kind="initials") == M_ALL,
       "the command reads the snapshot's maintainers as the kind it saved: logins or initials")
-check(m_cli(maintainers=["dave"]) == M_ALL, "a snapshot without the kind, no maintainers: in the schema: logins, as a live run reads them")
+said: list = []
+check(m_cli(drop=("maintainers_kind",), maintainers=["DAV"], notes=said) == [] == m_cli(drop=("maintainers_kind",), maintainers=["dave"])
+      and any("does not say whether its maintainers are initials or logins" in x for x in said),
+      f"a snapshot without the kind names no maintainer, either way the letters could be read, and says so ({said})")
+said = []
+check(m_cli(drop=("maintainers_kind",), maintainers=[], notes=said) == [] and not any("initials or logins" in x for x in said),
+      "... no such note without maintainers")
 
 # --- the people map -------------------------------------------------------------------------------
 check(people_problem({}, None) is None and people_problem({"alice": "ALI"}, ["ALI"]) is None, "a people map and maintainers list pass")

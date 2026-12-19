@@ -114,6 +114,6 @@ pages = [
     {"path": "plant/alices.md", "status": "accepted", "owners": ["ALI"], "signoff": "human", "review_by": "2031-03-01", "title": "Not bob's"},
 ]
 snap = {"repo": "o/brain", "now": NOW, "today": "2031-03-14", "default_branch": "main", "prs": P, "files": FILES, "docs": D, "runs": R, "overlap": O,
-        "maintainers": ["DAV"], "pages": pages, "local_commit": H(7), "requests": 12, "notes": [], "viewer_login": "alice",
+        "maintainers": ["DAV"], "maintainers_kind": "initials", "pages": pages, "local_commit": H(7), "requests": 12, "notes": [], "viewer_login": "alice",
         "people": {"alice": "ALI", "bob": "BOB", "carol": "CAR", "dave": "DAV"}}
 json.dump(snap, open(sys.argv[1], "w"), indent=1, sort_keys=True)

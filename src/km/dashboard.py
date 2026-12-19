@@ -16,7 +16,8 @@ initials, and a viewer known by login only owns no pages. Initials never start w
 schema.local.yaml, `--as` and `km.initials` refuse them, and a page `owner: "@zed"` names nobody. Logins
 compare in any case, as on GitHub (a login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
 viewer with those initials; without it, the repository variable KM_MAINTAINERS (logins): only the
-person the map makes of such a login, or the signed-in login itself in any case. An approval on GitHub
+person the map makes of such a login, or the signed-in login itself in any case (a snapshot without
+`maintainers_kind`, from an older km, names no maintainer and says so). An approval on GitHub
 (A7) counts only from a login in the people map; without a map, one from an owner, member or
 collaborator counts but names no initials; any other approver is shown as @login. Its initials appear
 with `km approve --by` only for an approval of the current head, on an unsigned human-level page in
@@ -1214,8 +1215,15 @@ def main() -> int:
     if in_ci:
         snap = {**snap, "notes": list(snap["notes"]) + ["rows files from other tools are not read where CI is set"]}
     maintainers = snap.get("maintainers") or []
-    # initials from the schema, else logins from KM_MAINTAINERS; a snapshot without the kind: as collect decides it now
-    by_login = (snap.get("maintainers_kind") or ("initials" if isinstance(SCHEMA.get("maintainers"), list) else "logins")) == "logins"
+    # initials from the schema, else logins from KM_MAINTAINERS, as the run that saved them read them. A
+    # snapshot without the kind (an older km wrote it) names no maintainer: read by today's schema, a
+    # login could pass for initials with the same letters, or the reverse
+    by_login = snap.get("maintainers_kind") == "logins"
+    if maintainers and snap.get("maintainers_kind") is None:
+        maintainers = []
+        snap = {**snap, "notes": list(snap["notes"]) + [
+            "the snapshot does not say whether its maintainers are initials or logins (an older km saved it): "
+            "no \"Ready to merge\" rows"]}
     if a.all:
         viewers = [(v, True) for v in sorted(set(people.values()))]
     elif a.as_ and a.as_ in people.values():
