@@ -3,35 +3,47 @@
 A static HTML page per person with three groups: "Your turn" (open pull requests where the next step
 is the viewer's), "Waiting on others" (the viewer's pull requests where it is someone else's) and
 "Your pages" (docs the viewer owns on the local checkout: review overdue or due, still in review or
-draft). Every line is the result of a fixed rule over data from `gh` and from the brain's frontmatter;
+draft, or calling a merged or closed pull request open). Every line is the result of a fixed rule over data from `gh` and from the brain's frontmatter;
 no language model, so the same data gives the same page.
 
 Identity: GitHub knows logins, frontmatter knows initials. The optional `people:` map in
 schema.local.yaml (login -> initials) joins them; without it the page is for the login `gh` is signed
 in as, with `--as INITIALS` (or the git config `km.initials`) for the "Your pages" group, and other
-people are shown by login. Every rule compares and every row names a person by the initials the map
+people are shown by login (`km.initials` the map gives another login make no one of two people: the
+page is then for the signed-in login only, with a note). Every rule compares and every row names a person by the initials the map
 gives their login, else as @login, with or without a map: a login never reads or counts as someone's
-initials, and a viewer known by login only owns no pages. Logins compare in any case, as on GitHub (a
-login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
+initials, and a viewer known by login only owns no pages. Initials never start with `@` or `team:`:
+schema.local.yaml, `--as` and `km.initials` refuse them, and a page `owner: "@zed"` names nobody. Logins
+compare in any case, as on GitHub (a login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
 viewer with those initials; without it, the repository variable KM_MAINTAINERS (logins): only the
-person the map makes of such a login, or the signed-in login itself in any case. An approval on GitHub
+person the map makes of such a login, or the signed-in login itself in any case (a snapshot without
+`maintainers_kind`, from an older km, names no maintainer and says so). An approval on GitHub
 (A7) counts only from a login in the people map; without a map, one from an owner, member or
 collaborator counts but names no initials; any other approver is shown as @login. Its initials appear
-with `km approve --by` only for an approval of the current head, on an unsigned human-level page in
-review that the approver owns, and only as what `/km pr` runs after checking that the approval covers
-the text; an approval of an older commit asks the person to approve again. On the author's row an
-approval leads over a new comment (A4): it names the next step.
+with `km approve --by` only for an approval that covers an unsigned human-level page in review that
+the approver owns (of the current head, or of an older commit at which the page's body and content
+fields are the same as at the head and the page was in review, at level human and owned by the
+approver), and only as what `/km pr` runs after checking that the approval covers the text; one
+command per approver, each page once. An older approval where the page changed
+asks the person to approve again, one where it was not compared goes to `/km pr`, and once the author
+asked that person again after the push it waits on them (W1). On the author's row an approval leads
+over a new comment (A4): it names the next step.
 
 Data, all reads, each loop with a fixed upper bound and no `--paginate` or polling:
   - open pull requests: one GraphQL query per PAGE pull requests, at most MAX_PAGES pages;
   - per open, non-draft pull request its changed files (first page of 100; more counts as not read);
   - the frontmatter of the changed docs at the head: GraphQL batches of BLOB_BATCH blobs;
+  - for an approval of an older commit that A7 counts, the pages waiting for a sign-off at that commit
+    (GraphQL batches of BLOB_BATCH, at most MAX_REVIEW_BATCHES, a note on a cut), to compare their
+    content, status, owners and level with the head;
   - per non-draft pull request without a check run of the `ci` workflow, its workflow runs (at most MAX_RUNS);
   - per conflicting pull request its merge base (one compare each, at most MAX_COMPARES), and in GraphQL
     batches the blob ids of its files (but the generated `_index.md`) at the merge base and on the
     default branch: a file both changed is a conflict in content, none means only the index conflicts;
-  - the docs of the local checkout (no request).
-A failed read marks the affected rows "not checked"; it never drops them. MAX_REQUESTS caps a run.
+  - the docs of the local checkout (no request), and the state of the pull requests they call open
+    (D4): GraphQL batches of MENTION_BATCH numbers, at most MAX_MENTIONS.
+A failed read marks the affected rows "not checked"; it never drops them, and a page whose frontmatter
+cannot be read (one with a YAML alias or nested too deeply, or one that makes the parser fail) is a page not read, with a note. MAX_REQUESTS caps a run.
 The footer shows the time of the data and the number of requests.
 
 Read-only: no label, comment, review, push, commit or git config write. The page goes to `dashboard/`
@@ -57,6 +69,7 @@ import html
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -64,11 +77,13 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import yaml
+
 from km import dashboard_rows as rows_src
-from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, is_ai_approver, is_article, owners_of,
-                       people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md)
+from km.common import (_FM, ROOT, SCHEMA, SERVED_STATUS, approval_level, approved_digest, is_ai_approver, is_article, not_initials,
+                       owners_of, people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md)
 from km.paths import git, git_path
-from km.ready import GHOST, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
+from km.ready import GHOST, MAX_BLOCK, MAX_TEXT, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
 from km.remotes import find_upstream, github_repo, gh_run
 
 PAGE = 25                 # pull requests per GraphQL page: the nested connections make a large page slow
@@ -77,8 +92,11 @@ MAX_FILES = 100           # changed files read per pull request (one page); more
 MAX_FILE_LISTS = 100
 BLOB_BATCH = 40
 MAX_BLOB_BATCHES = 10
+MAX_REVIEW_BATCHES = 5    # pages at the commit of an older approval, BLOB_BATCH a batch
 MAX_RUNS = 30             # workflow-run lookups
 MAX_COMPARES = 30         # overlap lookups for conflicting pull requests
+MAX_MENTIONS = 100        # D4: pull requests that pages call open, looked up per run (MENTION_BATCH a request)
+MENTION_BATCH = 50
 MAX_REQUESTS = 300        # hard cap per run, whatever the loops above add up to
 TIMEOUT = 60
 CI_WORKFLOW = "ci"
@@ -86,6 +104,7 @@ NUDGE_DAYS = 5            # W1: after this many days the wait is marked overdue
 DUE_SOON_DAYS = 30        # D2
 READY = "km:ready"
 FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE"}
+NO_RESULT = {"CANCELLED", "STALE"}     # a ci check that ran to no result: no pass, no failure
 NOT_CHECKED = "not checked"
 GITHUB_UNREAD = 3        # the exit code when GitHub could not be read; 2 is argparse's, for usage errors
 ROWS_DIR = "km-dashboard-rows"   # the drop folder for rows files, in the git directory (never tracked)
@@ -113,7 +132,7 @@ query($owner:String!,$name:String!,$page:Int!,$cursor:String){
         timelineItems(last:40,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT,REVIEW_REQUESTED_EVENT,LABELED_EVENT,UNLABELED_EVENT]){
           nodes{__typename
             ... on HeadRefForcePushedEvent{createdAt actor{__typename login}}
-            ... on ReviewRequestedEvent{createdAt requestedReviewer{__typename ... on User{login}}}
+            ... on ReviewRequestedEvent{createdAt actor{__typename login} requestedReviewer{__typename ... on User{login}}}
             ... on LabeledEvent{createdAt label{name} actor{__typename login}}
             ... on UnlabeledEvent{createdAt label{name} actor{__typename login}}}}
       }
@@ -132,14 +151,16 @@ class Api:
         self.count, self.limit, self.capped = 0, limit, False
         self._lock = threading.Lock()
 
-    def __call__(self, *args: str, cost: int = 1):
+    def __call__(self, *args: str, cost: int = 1, partial: bool = False):
+        """The JSON answer, or None. PARTIAL: also the JSON a failed call printed (a GraphQL answer with
+        errors for some aliases and data for the rest)."""
         with self._lock:
             if self.count + cost > self.limit:
                 self.capped = True
                 return None
             self.count += cost
         res = gh_run(*args, timeout=TIMEOUT)
-        if res is None or res.returncode:
+        if res is None or (res.returncode and not partial):
             return None
         try:
             return json.loads(res.stdout.decode("utf-8", errors="replace") or "null")
@@ -224,16 +245,118 @@ def read_changed_since(api: Api, owner: str, name: str, asks: list[tuple[str, st
     return out
 
 
-def doc_facts(text: str | None) -> dict:
-    """What the rules need of a doc at the head: its level, whether a person signed it off, status, owners."""
+def content_digest(text: str | None) -> str | None:
+    """The digest `km approve` records of a doc's content (its body and content fields, DIGEST_FIELDS),
+    so two versions compare as an approval sees them; None without parsable frontmatter."""
     if text is None:
-        return {"level": "human", "signed": False, "status": None, "owners": [], "read": False}
+        return None
+    fm, _, body = split_frontmatter(text.lstrip("\ufeff").replace("\r\n", "\n"))
+    try:
+        return approved_digest(fm, body) if isinstance(fm, dict) else None
+    except (TypeError, ValueError, RecursionError):     # RecursionError: a YAML alias that holds itself
+        return None
+
+
+def doc_facts(text: str | None) -> dict:
+    """What the rules need of a doc at the head: its level, whether a person signed it off, status, owners,
+    the digest of its content."""
+    if text is None:
+        return {"level": "human", "signed": False, "status": None, "owners": [], "read": False, "digest": None}
     fm = split_frontmatter(text.lstrip("\ufeff").replace("\r\n", "\n"))[0]
     fm = fm if isinstance(fm, dict) else {}
     by = fm.get("approved_by")
     signed = bool(fm.get("status") == SERVED_STATUS and by and not is_ai_approver(by) and fm.get("approved_digest"))
     return {"level": level(text, SCHEMA), "signed": signed, "status": fm.get("status"),
-            "owners": owners_of(fm), "read": True}
+            "owners": owners_of(fm), "read": True, "digest": content_digest(text)}
+
+
+MAX_DEPTH = 20     # nesting of a frontmatter read from a pull request; deeper is not read (no km field nests past 3)
+
+
+def has_alias(text: str) -> bool:
+    """Whether the frontmatter of TEXT (normalized as safe_facts passes it on) is not to be parsed: it uses
+    a YAML alias (`*a`), nests deeper than MAX_DEPTH, is larger than ready's MAX_TEXT / MAX_BLOCK, or
+    its events cannot be read. It scans exactly the block split_frontmatter, level and content_digest
+    parse (common._FM), so no other split can hide one; it reads parser events only and stops at the
+    first refusal, so nothing is expanded and a deep nesting costs at most MAX_DEPTH levels."""
+    if len(text.encode("utf-8")) > MAX_TEXT:
+        return True
+    m = _FM.match(text)
+    if not m:
+        return False
+    if len(m.group(2).encode("utf-8")) > MAX_BLOCK:
+        return True
+    depth = 0
+    try:
+        for e in yaml.parse(m.group(2), Loader=yaml.SafeLoader):
+            if isinstance(e, yaml.AliasEvent):
+                return True
+            depth += isinstance(e, yaml.CollectionStartEvent) - isinstance(e, yaml.CollectionEndEvent)
+            if depth > MAX_DEPTH:
+                return True
+    except Exception:     # noqa: BLE001 - unreadable YAML: split_frontmatter reads no frontmatter from it either
+        return True
+    return False
+
+
+def safe_facts(text: str | None) -> dict | None:
+    """doc_facts of a page read from a pull request, or None where it is not read: frontmatter with a YAML
+    alias, nested past MAX_DEPTH or past ready's size limits (refused before parsing, since nested aliases expand without end when a field is turned into
+    text, a loop that raises nothing) or one that makes the parser or the digest raise (RecursionError
+    among them, caught). No frontmatter km writes uses an alias."""
+    if text is not None:
+        text = text.lstrip("\ufeff").replace("\r\n", "\n")     # the text every parser below sees, once
+        if has_alias(text):
+            return None
+    try:
+        return doc_facts(text)
+    except Exception:     # noqa: BLE001 - RecursionError and whatever else a crafted frontmatter raises
+        return None
+
+
+def page_then(text: str | None) -> dict | None:
+    """What A7 needs of a page at an approval's commit: its digest, status, owners and level; None where
+    the commit has no such file; {} where its text cannot be read."""
+    if text is None:
+        return None
+    f = safe_facts(text)
+    return {k: f[k] for k in ("digest", "status", "owners", "level")} if f else {}
+
+
+def read_at_commits(api: Api, owner: str, name: str, asks: list[tuple[str, str]]) -> dict:
+    """{(commit, path): the file's text there, or None where the commit has no such file}; a pair that
+    could not be read (a failed or capped batch, a truncated blob) is left out."""
+    out = {}
+    batches = [asks[i:i + BLOB_BATCH] for i in range(0, len(asks), BLOB_BATCH)][:MAX_REVIEW_BATCHES]
+    for batch in batches:
+        parts = " ".join(f"c{i}:object(expression:{json.dumps(oid + ':' + path)}){{... on Blob{{text isTruncated}}}}"
+                         for i, (oid, path) in enumerate(batch))
+        q = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{parts}}}}}"
+        got = api("api", "graphql", "-f", f"query={q}", "-f", f"owner={owner}", "-f", f"name={name}")
+        r = ((got or {}).get("data") or {}).get("repository")
+        if not isinstance(r, dict):
+            continue
+        for i, key in enumerate(batch):
+            b = r.get(f"c{i}")
+            if b is None:
+                out[key] = None
+            elif isinstance(b, dict) and isinstance(b.get("text"), str) and not b.get("isTruncated"):
+                out[key] = b["text"]
+    return out
+
+
+def review_asks(prs: list, docs: dict, who: People) -> list[tuple[str, str]]:
+    """(commit, path) of every page that waits for a person's sign-off in review, at the commit of each
+    approval of an older commit on its pull request that A7 counts (approvals): what A7 compares with
+    the head. An approval that does not count (an outsider, a bot, the author) asks nothing."""
+    asks = set()
+    for p in prs:
+        head = str(p.get("headRefOid") or "")
+        pages = [d["path"] for d in docs.get(p["number"]) or [] if d["level"] == "human" and not d["signed"] and d.get("status") == "review"]
+        for oid, _ in approvals(objs(p.get("latestReviews")), login(p), who, head)[1].values():
+            if re.fullmatch(r"[0-9a-f]{40,64}", oid):
+                asks |= {(oid, path) for path in pages}
+    return sorted(asks)
 
 
 def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
@@ -258,13 +381,27 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
                    if isinstance(f.get("sha"), str) and f.get("status") != "removed"
                    and is_doc(str(f.get("filename")), SCHEMA) and not is_index(str(f.get("filename")))})
     texts = read_blobs(api, owner, name, shas) if shas else {}
-    docs = {}
+    docs, broken = {}, []
     for n, fl in files.items():
         if fl is None:
             docs[n] = None
             continue
-        docs[n] = [{"path": f["filename"], **doc_facts(texts.get(f["sha"]))} for f in fl
-                   if f.get("status") != "removed" and is_doc(str(f["filename"]), SCHEMA) and not is_index(str(f["filename"]))]
+        docs[n] = []
+        for f in fl:
+            if f.get("status") == "removed" or not is_doc(str(f["filename"]), SCHEMA) or is_index(str(f["filename"])):
+                continue
+            got = safe_facts(texts.get(f["sha"]))
+            if got is None:
+                broken.append(f"#{n} {f['filename']}")
+            docs[n].append({"path": f["filename"], **(got or doc_facts(None))})
+    if broken:
+        notes.append(f"the frontmatter of {plural(len(broken), 'page')} could not be read, marked not checked: {', '.join(broken[:5])}")
+
+    asks = review_asks(live, docs, People(people_map()))
+    if len(asks) > BLOB_BATCH * MAX_REVIEW_BATCHES:
+        notes.append(f"pages at the commit of older approvals: only {BLOB_BATCH * MAX_REVIEW_BATCHES} of {len(asks)} were compared (A7)")
+    review_pages = {f"{oid}:{path}": then for (oid, path), text in (read_at_commits(api, owner, name, asks) if asks else {}).items()
+                    if (then := page_then(text)) != {}}
 
     need_runs = [p for p in open_prs if not p.get("isDraft") and not ci_checks(p)][:MAX_RUNS]   # a draft's row reads no runs
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -288,6 +425,16 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
         overlap[p["number"]] = None if not mb or fl is None or any(k not in changed for k in keys) else \
             sorted({path for k, path in ((k, k[1]) for k in keys) if changed[k]})
 
+    pages = local_pages()
+    open_numbers = {p["number"] for p in open_prs}
+    named = sorted({n for pg in pages if pg.get("owners") for n in pg["open_mentions"]} - open_numbers)
+    mentions = {n: "OPEN" for n in sorted({n for pg in pages for n in pg["open_mentions"]} & open_numbers)}
+    if named[MAX_MENTIONS:]:
+        notes.append(f"pages call {len(named)} pull requests open: only the first {MAX_MENTIONS} were looked up (D4)")
+    mentions |= read_states(api, owner, name, named[:MAX_MENTIONS]) if named else {}
+    if unread := [n for n in named[:MAX_MENTIONS] if n not in mentions]:
+        notes.append(f"whether {plural(len(unread), 'pull request')} that pages call open still are could not be read (D4)")
+
     maintainers = SCHEMA.get("maintainers")
     if not isinstance(maintainers, list):
         got = api("api", f"repos/{repo}/actions/variables/KM_MAINTAINERS")
@@ -300,9 +447,10 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
     return {"repo": repo, "now": now.isoformat(timespec="seconds"), "today": now.astimezone().date().isoformat(), "default_branch": default_name, "default_oid": default_oid,
             "prs": open_prs, "files": {str(k): v for k, v in files.items()},
             "docs": {str(k): v for k, v in docs.items()}, "runs": {str(k): v for k, v in runs.items()},
-            "overlap": {str(k): v for k, v in overlap.items()}, "maintainers": sorted(map(str, maintainers)),
+            "overlap": {str(k): v for k, v in overlap.items()}, "review_pages": review_pages,
+            "maintainers": sorted(map(str, maintainers)),
             "maintainers_kind": "initials" if isinstance(SCHEMA.get("maintainers"), list) else "logins",
-            "pages": local_pages(), "local_commit": git("rev-parse", "-q", "--verify", "HEAD", cwd=root).stdout.strip(),
+            "pages": pages, "mentions": {str(k): v for k, v in sorted(mentions.items())}, "local_commit": git("rev-parse", "-q", "--verify", "HEAD", cwd=root).stdout.strip(),
             "requests": api.count, "notes": notes}
 
 
@@ -312,13 +460,65 @@ def local_pages() -> list[dict]:
     for rel in sorted(tracked_md()):
         if not is_article(rel):
             continue
-        fm = split_frontmatter(read(rel))[0]
+        fm, _, body = split_frontmatter(read(rel))
         if not isinstance(fm, dict) or not fm:
             continue
         due = review_due(fm)
         out.append({"path": rel, "status": fm.get("status"), "owners": owners_of(fm), "signoff": approval_level(fm),
                     "review_by": due.isoformat() if due else None,
-                    "title": str(fm.get("title") or ""), "ticket": ticket_text(fm.get("ticket"))})
+                    "title": str(fm.get("title") or ""), "ticket": ticket_text(fm.get("ticket")),
+                    "open_mentions": [] if fm.get("status") in ("superseded", "obsolete") else open_mentions(body)})
+    return out
+
+
+# D4: a pull request a page calls open: "#12 open", "PR #12 is still open", "#12 (open)", "#12 noch offen",
+# "open PR #12", "offene PR #12", in any case, on one line, also inside emphasis (** or _), where the clause ends after "open" (a
+# punctuation mark, the line's end, or and/but/since/for/yet/still and their German words). Not
+# "owner/repo#12", "issue #12", a URL's "#12", a link's text, "#12 open questions", "to open PR #12",
+# "please open PR #12", "then-open PR #12"; nothing in code (inline, fenced, indented by four spaces
+# after a blank line), struck through (~~) or an HTML comment. A heuristic: the page's owner judges the row.
+_H = r"[^\S\n]"
+_EM = r"[*_]{0,3}"     # emphasis marks (not ~~, a struck-through mention is no claim) around the number or "open": **PR #12 is still open**, _#12 open_
+_END = rf"(?={_EM}{_H}*(?:[.,;:!?)\]]|$)|{_EM}{_H}+(?:and|und|but|aber|since|seit|for|für|yet|still|noch)\b)"
+MENTION = re.compile(
+    rf"(?<![^\W_])(?<!\w_)(?<![/#&-])(?<!issue )(?:(?:PR|pull request){_H}*)?#(\d{{1,7}})(?![^\W_]){_EM}(?:{_H}+(?:is|ist|still|noch|now|jetzt|weiterhin)\b)*"
+    rf"{_H}*\(?{_H}*{_EM}(?:open|offen)(?![^\W_]){_END}"
+    rf"|(?<![^\W_])(?<!\w_)(?<!-)(?<!to )(?<!please )(?<!bitte )(?:open|offen(?:e[nrs]?)?){_H}+(?:PR|pull request){_H}*#(\d{{1,7}})(?![^\W_])",
+    re.IGNORECASE | re.MULTILINE)
+CODE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)"     # a fence, indented or never closed
+                  r"|<!--.*?(?:-->|\Z)"                                            # an HTML comment
+                  r"|(?:(?<=\n\n)|\A)(?:(?: {4}|\t)[^\n]*(?:\n|\Z))+"               # an indented block after a blank line
+                  r"|``[^\n]*?``|`[^`\n]*`"                                         # inline code, also with double backticks
+                  r"|~~[^\n]*?~~"                                                   # struck through: no longer claimed
+                  r"|\[[^\]\n]*\]\([^)\n]*\)", re.MULTILINE | re.DOTALL)           # a link: its text may name another repository
+
+
+def open_mentions(body: str) -> list[int]:
+    """The pull request numbers BODY calls open (MENTION), outside code, comments and links, at most 20."""
+    nums = {int(a or b) for a, b in MENTION.findall(CODE.sub(" ", body or ""))}
+    return sorted(n for n in nums if n > 0)[:20]
+
+
+def read_states(api: Api, owner: str, name: str, numbers: list[int]) -> dict:
+    """{number: OPEN | MERGED | CLOSED, or None for an issue or a number that does not exist (NOT_FOUND)};
+    a number that could not be read is left out, also one whose alias failed for another reason. A number
+    GitHub does not know fails its alias only (partial)."""
+    out = {}
+    for i in range(0, len(numbers), MENTION_BATCH):
+        batch = numbers[i:i + MENTION_BATCH]
+        parts = " ".join(f"n{n}:issueOrPullRequest(number:{n}){{__typename ... on PullRequest{{state}}}}" for n in batch)
+        q = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{parts}}}}}"
+        got = api("api", "graphql", "-f", f"query={q}", "-f", f"owner={owner}", "-f", f"name={name}", partial=True)
+        r = ((got or {}).get("data") or {}).get("repository") if isinstance(got, dict) else None
+        if not isinstance(r, dict):
+            continue
+        # an alias GitHub failed for another reason than an unknown number (a timeout, a rate limit) is not read
+        failed = {str(e["path"][-1]) for e in got.get("errors") or [] if isinstance(e, dict) and e.get("type") != "NOT_FOUND"
+                  and isinstance(e.get("path"), list) and e["path"]}
+        for n in batch:
+            if f"n{n}" in r and f"n{n}" not in failed:
+                x = r[f"n{n}"]
+                out[n] = x.get("state") if isinstance(x, dict) and x.get("__typename") == "PullRequest" else None
     return out
 
 
@@ -376,19 +576,27 @@ def ci_checks(pr: dict) -> list:
 
 
 def ci_state(pr: dict, runs: list | None) -> tuple[str, str]:
-    """(fail | pass | running | waiting | none | not checked, reason when none)."""
+    """(fail | pass | running | waiting | none | not checked, reason when none). A check that waits for
+    a maintainer's approval is waiting, a cancelled or stale one is no result (reason cancelled): neither
+    is a pass, whatever another job of the workflow concluded."""
     checks = ci_checks(pr)
     if any(c.get("conclusion") in FAILED for c in checks):
         return "fail", ""
     if checks:
         if any(c.get("conclusion") is None for c in checks):
             return "running", ""
+        if any(c.get("conclusion") == "ACTION_REQUIRED" for c in checks):
+            return "waiting", ""
+        if any(c.get("conclusion") in NO_RESULT for c in checks):
+            return "none", "cancelled"
         return ("pass", "") if any(c.get("conclusion") == "SUCCESS" for c in checks) else ("none", "unknown")
     if runs is None:
         return NOT_CHECKED, ""
     ci = [r for r in runs if r.get("name") == CI_WORKFLOW]
     if any("action_required" in (r.get("conclusion") or "", r.get("status") or "") for r in ci):
         return "waiting", ""
+    if any(str(r.get("conclusion") or "").upper() in NO_RESULT for r in ci):
+        return "none", "cancelled"
     return "none", "no-record" if not runs else ""
 
 
@@ -420,14 +628,15 @@ class People:
 MEMBERS = ("OWNER", "MEMBER", "COLLABORATOR")    # without a people map, approvals that count for A7
 
 
-def approvals(latest: list, author_login: str, who: People, head: str) -> tuple[list[str], list[str], list[str]]:
-    """The latest APPROVED reviews (but the author's) as (counted, counted but not of HEAD, not counted).
+def approvals(latest: list, author_login: str, who: People, head: str) -> tuple[list[str], dict, list[str]]:
+    """The latest APPROVED reviews (but the author's) as (counted, counted but not of HEAD: {name: (its
+    commit, its time)}, not counted).
     Counted: a login the people map gives initials (shown as those); without a people map, a login whose
     authorAssociation is OWNER, MEMBER or COLLABORATOR (shown as @login, no initials known). Of HEAD: the
     review's commit is the pull request's head; an approval of an older or unknown commit may not cover
     the text as it is. Everything else, an outsider on a public repository or a login that only looks
     like initials, is not counted and shown as @login."""
-    counted, stale, other = set(), set(), set()
+    counted, stale, other = set(), {}, set()
     for r in latest:
         lg = login(r)
         if r.get("state") != "APPROVED" or not lg or lg.lower() == author_login.lower():
@@ -440,8 +649,11 @@ def approvals(latest: list, author_login: str, who: People, head: str) -> tuple[
             other.add("@" + lg)
             continue
         oid = (r.get("commit") or {}).get("oid")
-        (counted if oid and head and oid == head else stale).add(name)
-    return sorted(counted), sorted(stale), sorted(other)
+        if oid and head and oid == head:
+            counted.add(name)
+        else:
+            stale[name] = (str(oid or ""), t(r.get("submittedAt")))
+    return sorted(counted), dict(sorted(stale.items())), sorted(other)
 
 
 def facts(pr: dict, snap: dict, who: People) -> dict:
@@ -471,13 +683,15 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     timeline = nodes("timelineItems")
     requested = sorted({who(str((r.get("requestedReviewer") or {}).get("login") or
                                 ("team:" + str((r.get("requestedReviewer") or {}).get("slug") or "")))) for r in nodes("reviewRequests")})
-    req_events = {}
+    req_events, asked_events = {}, set()     # req_events: the last request to each reviewer that counts (by_person)
     for e in timeline:
         if e.get("__typename") == "ReviewRequestedEvent" and (lg := (e.get("requestedReviewer") or {}).get("login")):
-            req_events[who(lg)] = max(filter(None, [req_events.get(who(lg)), t(e.get("createdAt"))]), default=None)
+            asked_events.add(who(lg))
+            if by_person(e, author, who):
+                req_events[who(lg)] = max(filter(None, [req_events.get(who(lg)), t(e.get("createdAt"))]), default=None)
     reviews = nodes("reviews")
     reviewers = {who(login(r)) for r in reviews if not is_bot(r)}
-    asked = sorted((set(requested) | set(req_events) | reviewers) - {author, ""})
+    asked = sorted((set(requested) | asked_events | reviewers) - {author, ""})
     latest = nodes("latestReviews")
     head = str(pr.get("headRefOid") or "")
     approved, approved_stale, approved_other = approvals(latest, login(pr), who, head)
@@ -495,6 +709,22 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     pushes = [t(commit.get("committedDate"))]
     pushes += [t(e.get("createdAt")) for e in timeline if e.get("__typename") == "HeadRefForcePushedEvent" and not is_bot(e)]
     last_push = max(filter(None, pushes), default=None)
+    in_review = sorted(d["path"] for d in live_docs if d["level"] == "human" and not d["signed"] and d.get("status") == "review")
+    # an approval of an older commit covers a page whose content (body and content fields) is the same
+    # there as at the head, and which was already in review at level human and owned by the approver
+    # there; unknown where either side was not read (an older snapshot, the cap)
+    head_digest, saved = {d["path"]: d.get("digest") for d in live_docs}, snap.get("review_pages") or {}
+
+    def cover(x: str, oid: str, path: str) -> str:
+        if not oid or f"{oid}:{path}" not in saved or not head_digest.get(path):
+            return "unknown"
+        then = saved[f"{oid}:{path}"] or {}
+        held = then.get("level") == "human" and then.get("status") == "review" and x in persons(then.get("owners"))
+        return "same" if held and then.get("digest") == head_digest[path] else "changed"
+    stale_cover = {x: {path: cover(x, oid, path) for path in in_review} for x, (oid, _) in approved_stale.items()}
+    # asked again: the author pushed after the approval and asked its reviewer again since (W1, R1)
+    asked_again = sorted(x for x, (_, at) in approved_stale.items() if x in requested and at and last_push and last_push > at
+                         and req_events.get(x) and req_events[x] > last_push)
     # changes requested, but not by a reviewer the author pushed to and asked again since: that waits on them
     changes = sorted({w for r in latest if r.get("state") == "CHANGES_REQUESTED" and (w := who(login(r))) != author
                       and not (w in requested and (at := t(r.get("submittedAt"))) and last_push and last_push > at
@@ -516,16 +746,17 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     ready_counts, ready_why = label_counts(pr, labels)
     failed = next((c.get("detailsUrl") for c in ci_checks(pr) if c.get("conclusion") in FAILED), None)
     run_url = next((r.get("url") for r in snap["runs"].get(n) or [] if r.get("name") == CI_WORKFLOW), None)
-    owners = sorted({o for d in live_docs for o in d.get("owners") or []})
+    owners = sorted({o for d in live_docs for o in persons(d.get("owners"))})
     return {"number": pr["number"], "title": str(pr.get("title") or ""), "url": str(pr.get("url") or ""), "repo": snap["repo"],
             "author": author, "draft": bool(pr.get("isDraft")), "created": pr.get("createdAt"),
             "base_is_default": pr.get("baseRefName") == snap.get("default_branch"),
             "labels": labels, "conflict": conflict, "conflict_index_only": bool(conflict and index_only),
             "conflict_pages": conflict_pages, "ci": ci, "ci_none_reason": reason if ci == "none" else "",
             "controls": controls, "human_open": human_open, "requested": requested, "asked": asked,
-            "approved_by_reviewer": approved, "approved_stale": approved_stale, "approved_not_counted": approved_other,
-            "doc_owners": {d["path"]: list(d.get("owners") or []) for d in live_docs},
-            "human_in_review": sorted(d["path"] for d in live_docs if d["level"] == "human" and not d["signed"] and d.get("status") == "review"), "changes_requested": changes, "threads": threads,
+            "approved_by_reviewer": approved, "approved_stale": list(approved_stale), "approved_not_counted": approved_other,
+            "stale_cover": stale_cover, "asked_again": asked_again,
+            "doc_owners": {d["path"]: persons(d.get("owners")) for d in live_docs},
+            "human_in_review": in_review, "changes_requested": changes, "threads": threads,
             "threads_open": open_threads, "last_author_activity": last_author.isoformat() if last_author else None,
             "new_from_others": [{"who": w, "at": a.isoformat(), "url": u} for a, w, u in news],
             "prepared": prepared, "ready_counts": ready_counts, "ready_why": ready_why,
@@ -533,6 +764,24 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
             "last_push": last_push.isoformat() if last_push else None, "answered": answered,
             "pages_unread": any(not x.get("read", True) for x in live_docs), "overlap_unread": overlap is None,
             "commenters": commenters, "failed_check_url": failed, "run_url": run_url, "owners": owners}
+
+
+def by_person(event: dict, author: str, who: People) -> bool:
+    """Whether a review request counts as asking again (rule A, the A3 exception, W1's days): made by the
+    author or by a person in the people map, never by a bot, an app or another login. An event saved
+    without its actor (an older snapshot) counts, as it did then."""
+    if "actor" not in event:
+        return True
+    a = event.get("actor")
+    if not isinstance(a, dict) or not a.get("login") or is_bot(event):
+        return False
+    return who(a["login"]) == author or who.initials(a["login"]) is not None
+
+
+def persons(owners) -> list[str]:
+    """A page's owners as the rules match them: initials only. An `owner` that starts with `@` or `team:`
+    (not_initials) names nobody, so a viewer known by login (`@login`) never owns a page."""
+    return [o for o in owners or [] if not not_initials(o)]
 
 
 def label_counts(pr, labels) -> tuple[bool, str]:
@@ -585,7 +834,8 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
                      f["threads_open"][0]["url"] if f["threads_open"] else url))
     # A7 before A4: an approval names the next step (`/km pr`, or ask again); a comment only asks to read
     if f["human_open"] and f["human_open"] != [NOT_CHECKED] and (f["approved_by_reviewer"] or f["approved_stale"] or f["approved_not_counted"]):
-        m.append(a7(f, url))
+        if a := a7(f, url):
+            m.append(a)
     if f["answered"]:
         names = ", ".join(f["answered"])
         m.append(sig("A4", f"{names} answered your review request since your last push",
@@ -617,11 +867,14 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
         m.append(sig("A8", "Update your branch (only the generated index conflicts)",
                      "Ask Claude `/km sync` and accept the rebase; for the index take the default branch's file, then `km gen-index`.", url))
     if f["ci"] == "none" and f["conflict"] is False:
+        line = "No check result for your last push"
         if f["ci_none_reason"] == "control-file":
             todo = f"A maintainer must start the check: this PR changes {f['controls'][0]}."
+        elif f["ci_none_reason"] == "cancelled":
+            line, todo = "The check was cancelled: no result for your last push", "Re-run the check, or push again."
         else:
             todo = "Push again, or close and reopen the PR, to start the check."
-        m.append(sig("A9", "No check result for your last push", todo, url + "/checks"))
+        m.append(sig("A9", line, todo, url + "/checks"))
     if READY in f["labels"] and f["ci"] == "pass" and f["conflict"] is False and f["prepared"]:
         m.append(sig("W2", "Ready: waits for the maintainer's merge" if f["ready_counts"] else
                      "Labelled ready: waits for the maintainer, `km ready` decides", "", url))
@@ -630,33 +883,64 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
     return m
 
 
-def a7(f: dict, url: str) -> dict:
+def a7(f: dict, url: str) -> dict | None:
     """A7: an approval and a page that waits for a person's sign-off. `km approve --by` is named only for
-    an approver with initials, of the current head, on an unsigned human-level page in review that the
-    approver owns, and only as what `/km pr` runs after its own check that the approval covers the text.
-    An approval of an older commit on such a page asks for a new one; one on no such page, or without
-    initials, goes to `/km pr` with no `--by` (an older one: `/km pr` checks whether it still covers a
-    page); an approver the people map lacks is shown as @login and is no sign-off."""
+    an approver with initials whose approval covers an unsigned human-level page in review that the
+    approver owns: an approval of the current head, or of an older commit at which the page's content
+    (its body and content fields, as `km approve` digests them) is the same as at the head and the page
+    was already in review, at level human and owned by the approver; and only as what `/km pr` runs
+    after its own check. One command per approver, paths quoted; a page two owners approved is named
+    once, for an approval of the head first. An older approval where the page changed asks for a new
+    one; where this page could not compare it (an older snapshot, a failed read), `/km pr` compares it. One on no such page, or
+    without initials, goes to `/km pr` with no `--by`; an approver the people map lacks is shown as
+    @login and is no sign-off. None where every approver to ask again was asked again after the push:
+    then the author waits (W1) and the reviewer has R1."""
     n, fresh, stale, other = f["number"], f["approved_by_reviewer"], f["approved_stale"], f["approved_not_counted"]
-    pages = lambda by: [p for p in f["human_in_review"] if by in f["doc_owners"].get(p, [])]
-    fresh_own = [x for x in fresh if pages(x)]
-    stale_own = [x for x in stale if pages(x)]
-    extra = "".join(f" ({', '.join(xs)} {why})" for xs, why in (
-        (stale_own if fresh_own else [], "approved an older commit"),
-        (other, "approved too, not in the people map: no sign-off")) if xs)
-    if fresh_own:
-        runs = ", ".join(f"`km approve {p} --by {by}`" for by in fresh_own for p in pages(by))
-        return sig("A7", f"{', '.join(fresh_own)} approved the current head; the sign-off is not in the page yet{extra}",
+    own = lambda by: [p for p in f["human_in_review"] if by in f["doc_owners"].get(p, [])]
+    state = lambda by, p: "same" if by in fresh else f["stale_cover"].get(by, {}).get(p, "unknown")
+    covered: dict[str, str] = {}      # page -> the approver it is recorded for: an approval of the head first
+    for by in fresh + stale:
+        for p in own(by):
+            if state(by, p) == "same":
+                covered.setdefault(p, by)
+    fresh_own = [x for x in fresh if own(x)]
+    same_own = [x for x in stale if any(state(x, p) == "same" for p in own(x))]
+    left = lambda x: [p for p in own(x) if state(x, p) != "same" and p not in covered]     # x's pages not covered
+    ask = [x for x in stale if left(x)]
+    extra = "".join(f" ({x} approved an older commit, which does not cover {', '.join(left(x))})" for x in (ask if covered else [])) + \
+        (f" ({', '.join(other)} approved too, not in the people map: no sign-off)" if other else "")
+    if covered:
+        said = "; ".join(f"{', '.join(xs)} approved {what}" for xs, what in (
+            (fresh_own, "the current head"), (same_own, "an older commit with the same content")) if xs)
+        runs = ", ".join(f"`km approve {' '.join(shlex.quote(p) for p in covered if covered[p] == by)} --by {shlex.quote(by)}`"
+                         for by in dict.fromkeys(covered.values()))
+        return sig("A7", f"{said}; the sign-off is not in the page yet{extra}",
                    f"Ask Claude: `/km pr {n}` (records the sign-off after checking the approval covers the current text). "
                    f"It runs {runs}.", url)
-    if stale_own:
-        names = ", ".join(stale_own)
-        return sig("A7", f"{names} approved an older commit, not the current head{extra}",
-                   f"Ask {names} to approve again: the approval does not cover your later push.", url)
+    if ask:
+        todo_ask = [x for x in ask if x not in f["asked_again"]]      # the author asked the others again already
+        if not todo_ask:
+            return None
+        changed = [x for x in todo_ask if all(state(x, p) == "changed" for p in left(x))]
+        unsure = [x for x in todo_ask if x not in changed]
+        line = f"{', '.join(ask)} approved an older commit, not the current head; " + \
+            ("the page changed since" if not unsure else "the page was not compared here") + extra
+        if not unsure:
+            todo = (f"Ask {', '.join(changed)} to approve again: the page changed after the approval "
+                    "(its content, owner, status or level, or it was not there).")
+        elif not changed:
+            todo = (f"Ask Claude: `/km pr {n}`: it checks whether the page changed since the approval; "
+                    f"if it did, ask {', '.join(unsure)} to approve again.")
+        else:
+            todo = (f"Ask {', '.join(changed)} to approve again (the page changed after the approval); "
+                    f"for {', '.join(unsure)}, ask Claude: `/km pr {n}` checks whether it changed.")
+        return sig("A7", line, todo, url)
     if fresh or stale:      # on no page in review the approver owns, or no people map gives initials
         said = "; ".join(f"{', '.join(xs)} approved {what}" for xs, what in ((fresh, "the current head"), (stale, "an older commit")) if xs)
-        why = "no people map gives the initials" if all(x.startswith("@") for x in fresh + stale) else "no page in review here is theirs"
-        todo = (f"Ask Claude: `/km pr {n}` (records the sign-off after checking the approval covers the current text)." if fresh else
+        logins = [x.startswith("@") for x in fresh + stale]
+        why = "no people map gives the initials" if all(logins) else "no page in review here is theirs" if not any(logins) else \
+            "no page in review here is theirs, or no people map gives the initials"
+        todo = (f"Ask Claude: `/km pr {n}`: it checks which page in review the approval may sign off, if any, and records only that." if fresh else
                 f"Ask Claude: `/km pr {n}`: it checks whether the approval still covers a page; if not, ask {', '.join(stale)} to approve again.")
         return sig("A7", f"{said}; {why}{extra}", todo, url)
     return sig("A7", f"{', '.join(other)} approved, not in the people map: no sign-off",
@@ -710,7 +994,8 @@ def merge_matches(f: dict) -> list[dict]:
                      f"Look at {f['controls'][0] if f['controls'] else 'the changed files'}, then Approve and run.", f["run_url"] or url))
     if ready_to_merge(f):
         m.append(sig("M1", "Ready to merge", "Merge (rebase) after a last look: open change requests, unsigned human pages "
-                     "and pushes after the label are checked neither here nor by `km ready`.", url))
+                     "and a push after the label that moved the `Last reviewed:` line along are checked neither here "
+                     "nor by `km ready` (a push that left the line behind drops this row).", url))
     elif mergeable(f):
         m.append(sig("M3", "Labelled ready by its author, a bot or an app",
                      f"Run `km ready {f['repo']} {f['number']}`; merge (rebase) only if it says the label counts.", url))
@@ -754,12 +1039,13 @@ def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
             "age_days": days(now, f["created"]), "also": [x["line"] for x in m[1:4]], "notes": notes}
 
 
-def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str) -> list[dict]:
-    """D1, D2, D3 and D5. D4 (a page that calls a pull request open which was merged) is not implemented:
-    it needs the state of every pull request a page names, which the page does not read."""
+def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str, mentions: dict | None = None) -> list[dict]:
+    """D1, D2, D3 and D5, one of them per page; and D4 beside it: the page calls a pull request open
+    (MENTION) that MENTIONS (the states looked up, by number) has as merged or closed. A number not
+    looked up, an issue or an unknown number raises no D4."""
     rows = []
     for p in pages:
-        if v not in p.get("owners", []):
+        if v not in persons(p.get("owners")):
             continue
         due = dt.date.fromisoformat(p["review_by"]) if p.get("review_by") else None
         link = f"https://github.com/{repo}/blob/{urllib.parse.quote(branch)}/{urllib.parse.quote(p['path'])}"
@@ -779,6 +1065,11 @@ def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str)
         elif p.get("status") == "draft":
             rows.append({**base, "id": "D5", "line": "Still a draft", "todo": "Finish it and set it to review in a PR, or retire it.",
                          "sort": (3, "", p["path"])})
+        gone = [(n, st) for n in p.get("open_mentions") or [] if (st := (mentions or {}).get(str(n))) in ("MERGED", "CLOSED")]
+        if gone:
+            rows.append({**base, "id": "D4", "line": "Calls " + ", ".join(f"#{n}" for n, _ in gone) + " open, but "
+                         + ", ".join(f"#{n} was {st.lower()}" for n, st in gone),
+                         "todo": "Update the page in a PR: say what became of the pull request.", "sort": (1, "", p["path"], "D4")})
     rows.sort(key=lambda r: r.pop("sort"))
     return rows
 
@@ -795,7 +1086,7 @@ def run_day(snap: dict, now: dt.datetime) -> dt.date:
 SNAPSHOT_TYPES = {"repo": str, "now": str, "default_branch": str, "prs": list, "files": dict, "docs": dict, "runs": dict,
                   "overlap": dict, "notes": list, "requests": int}
 SNAPSHOT_OPTIONAL = {"sources": list, "maintainers": list, "maintainers_kind": str, "viewer_login": str, "pages": list,
-                     "today": str}
+                     "today": str, "review_pages": dict, "mentions": dict}
 
 
 def snapshot_problem(snap) -> str:
@@ -852,7 +1143,7 @@ def nested_problem(snap: dict) -> str:
             return f"files of #{n} is not a list of files"
     for n, v in snap["docs"].items():
         if v is not None and not (dicts(v) and all(isinstance(x.get("path"), str) and {"level", "signed"} <= x.keys()
-                                                    and strs(x.get("owners")) for x in v)):
+                                                    and strs(x.get("owners")) and text(x, "digest") for x in v)):
             return f"docs of #{n} is not a list of docs"
     for n, v in snap["runs"].items():
         if v is not None and not (dicts(v) and all(text(r, "name", "url") for r in v)):
@@ -860,8 +1151,14 @@ def nested_problem(snap: dict) -> str:
     for n, v in snap["overlap"].items():
         if not strs(v):
             return f"overlap of #{n} is not a list of paths"
+    for k, v in (snap.get("review_pages") or {}).items():
+        if v is not None and not (isinstance(v, dict) and text(v, "digest", "status", "level") and strs(v.get("owners"))):
+            return f"review_pages of {k} is not a page"
+    if not text(snap.get("mentions") or {}, *(snap.get("mentions") or {})):
+        return "mentions is not a map of pull request states"
     for x in snap.get("pages") or []:
-        if not (isinstance(x.get("path"), str) and strs(x.get("owners", []), False) and text(x, "title", "ticket", "review_by")):
+        if not (isinstance(x.get("path"), str) and strs(x.get("owners", []), False) and text(x, "title", "ticket", "review_by")
+                and isinstance(x.get("open_mentions", []), list) and all(type(n) is int for n in x.get("open_mentions", []))):
             return "pages holds a page that is not one"
         try:
             x.get("review_by") and dt.date.fromisoformat(x["review_by"])
@@ -920,7 +1217,8 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
             chips = (["conflict"] if f["conflict"] else []) + (["check failed"] if f["ci"] == "fail" else [])
             drafts.append({"origin": "km", "number": f["number"], "title": f["title"], "link": f["url"],
                            "age_days": days(now, f["created"]), "also": chips})
-    pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"]) if own_pages else []
+    pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"],
+                      snap.get("mentions")) if own_pages else []
     for r in pages:
         r["tickets"] = tickets(r.pop("ticket", ""))
     taken, parsed = set(), []
@@ -1154,6 +1452,8 @@ def main() -> int:
     if a.as_ and people and a.as_ not in people.values():
         ap.error(f"--as {a.as_}: not in the people map of schema.local.yaml")
     initials = a.as_ or git("config", "--get", "km.initials", cwd=root).stdout.strip()
+    if initials and not_initials(initials):
+        ap.error(f"{'--as' if a.as_ else 'git config km.initials'} {initials}: initials never start with @ or team:")
     if a.all and not people:
         ap.error("--all needs the people map (people: in schema.local.yaml)")
     # where CI is set, a job may run on what a pull request brought: no rows files are read there
@@ -1191,8 +1491,15 @@ def main() -> int:
     if in_ci:
         snap = {**snap, "notes": list(snap["notes"]) + ["rows files from other tools are not read where CI is set"]}
     maintainers = snap.get("maintainers") or []
-    # initials from the schema, else logins from KM_MAINTAINERS; a snapshot without the kind: as collect decides it now
-    by_login = (snap.get("maintainers_kind") or ("initials" if isinstance(SCHEMA.get("maintainers"), list) else "logins")) == "logins"
+    # initials from the schema, else logins from KM_MAINTAINERS, as the run that saved them read them. A
+    # snapshot without the kind (an older km wrote it) names no maintainer: read by today's schema, a
+    # login could pass for initials with the same letters, or the reverse
+    by_login = snap.get("maintainers_kind") == "logins"
+    if maintainers and snap.get("maintainers_kind") is None:
+        maintainers = []
+        snap = {**snap, "notes": list(snap["notes"]) + [
+            "the snapshot does not say whether its maintainers are initials or logins (an older km saved it): "
+            "no \"Ready to merge\" rows"]}
     if a.all:
         viewers = [(v, True) for v in sorted(set(people.values()))]
     elif a.as_ and a.as_ in people.values():
@@ -1203,6 +1510,12 @@ def main() -> int:
             ap.error("the snapshot names no viewer: give --as INITIALS with a people map")
         if ini := People(people).initials(me):
             viewers = [(ini, True)]
+        elif initials and (theirs := sorted(k for k, v in people.items() if v == initials)):
+            # km.initials that the people map gives another login: two people would merge into one
+            snap = {**snap, "notes": list(snap["notes"]) + [
+                f"git config km.initials {initials} are the initials the people map gives {', '.join(theirs)}, not {me}: "
+                f"this page is for the login {me} only; add {me} to people: in schema.local.yaml, or fix km.initials"]}
+            viewers = [(me, False)]
         elif initials:
             people = {**people, me: initials}
             viewers = [(initials, True)]
@@ -1245,34 +1558,47 @@ Your turn (author, first match wins, later matches are chips; drafts raise nothi
   A7 a reviewer approved, the sign-off is not in the page (only a login in the people map counts;
   without a map an OWNER/MEMBER/COLLABORATOR counts, initials unknown; any other approver is shown as
   @login, no sign-off; the todo is `/km pr`, which checks that the approval covers the current text,
-  with `km approve --by INITIALS` named only for an approval of the current head on a page in review
-  the approver owns; an approval of an older commit asks the person to approve again; ahead of A4,
-  since it names the next step)  A4 a requested reviewer answered, or a comment from someone else,
+  with `km approve PAGE... --by INITIALS` named once per approver only for an approval that covers a
+  page in review the approver owns: of the current head, or of an older commit at which the page's body
+  and content fields (as `km approve` digests them) are the same as at the head and the page was in
+  review, at level human and owned by the approver; an older approval where the page changed asks
+  the person to approve again, one this page could not compare goes to
+  `/km pr`; neither once the author asked the person again after the push (W1); ahead of A4, since
+  it names the next step)  A4 a requested reviewer answered, or a comment from someone else,
   since your last push  A5 not prepared (no km: label or the 'Last reviewed:' line is not the head)
   A6 pages need a person's sign-off and nobody was asked  [W1]  A8 only the generated index
-  conflicts  A9 no check result for the head (reason: no-record, conflict, control-file, unknown)
+  conflicts  A9 no check result for the head (reason: no-record, conflict, control-file, cancelled,
+  unknown; a check that waits for approval is W3, never a pass)
 Your turn (others): R1 your review is requested  R2 your review comments got an answer
   R3 it changes a page you own  M1 ready to merge (maintainer; the km:ready label applied last by a
   person other than the author; one who applied it through an app counts as that person, as GitHub's
   label event does not name the app, and `km ready` judges that stricter; a last look before the
-  merge: open change requests, unsigned human pages and pushes after the label are checked neither
-  here nor by `km ready`, which accepts another person's label as it stands)  M2 the check waits for approval  M3 as M1, but the label was set by
+  merge: open change requests, unsigned human pages and a push after the label that moved the
+  'Last reviewed:' line along are checked neither here nor by `km ready`, which accepts another
+  person's label as it stands; a push that left the line behind drops M1)  M2 the check waits for approval  M3 as M1, but the label was set by
   the author, a bot or an app: `km ready` decides, which reads the levels this page does not
 Waiting on others: W1 a review is requested (overdue after 5 days; counted from the later of the
   request and the last push)  W2 labelled ready, waits for the merge  W3 the check waits for a maintainer
   W4 you commented, waits for the author  W5 your review was requested and you answered (a comment,
   review or review comment after the author's last push, last comment and the request): it waits
-  for the author, whose row says so (A4) and no longer waits for you (W1)
+  for the author, whose row says so (A4) and no longer waits for you (W1); a request counts only when
+  the author or a person in the people map made it, never a bot, an app or a login the map lacks
 Your pages (owner), against the local date of the run that read the data: D1 review_by passed
-  D2 review_by within 30 days  D3 status review  D5 status draft  (D4, a page naming a merged pull
-  request as open, is not implemented)
+  D2 review_by within 30 days  D3 status review  D5 status draft; and beside any of them D4 the page
+  calls a pull request of this repository open that was merged or closed ("#12 open", "PR #12 is still
+  open", "#12 (open)", "#12 noch offen", "open PR #12", "offene PR #12", on one line, also inside
+  emphasis ("**PR #12 is still open**", "_#12 open_", "**#12** is open"), the clause ending after "open"; not "owner/repo#12", "issue #12", a link's text, "#12 open questions", "to open PR
+  #12", code, struck-through text or an HTML comment; not on a superseded or obsolete page or one without an owner; an
+  issue, an unknown number or one not looked up raises nothing; at most 100 numbers a run)
 From <source>: rows from a file another tool wrote (km reads, runs nothing), one section per source,
   sorted by km (group turn/waiting/info, oldest first, id); not checked, incomplete or stale is shown;
   `for` as {"login": ...} or {"initials": ...}, a bare string is a login first; a login the people map
   lacks is no one's initials (counted as unknown), and initials are no viewer's known by login only;
-  none where CI is set
-Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option or
-  --as, a snapshot that cannot be read or lacks the shapes --save writes), 3 GitHub could not be read
+  "@login" is that login, {"initials": "@..."} and "team:..." name nobody; none where CI is set
+Initials never start with @ or team: (schema.local.yaml, --as and km.initials refuse them; a page
+  owner "@zed" owns nothing)
+Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option, --as or
+  km.initials, a snapshot that cannot be read or lacks the shapes --save writes), 3 GitHub could not be read
   (who is signed in, or the open pull requests): no page; a traceback is a bug in km
 """
 

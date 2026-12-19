@@ -57,7 +57,7 @@ expect = [("ALI", 101, "A1"), ("ALI", 102, "A2"), ("ALI", 103, "A3"), ("ALI", 10
           ("BOB", 114, "R3"), ("BOB", 103, "W4"), ("DAV", 111, "M1"), ("DAV", 112, "M2"), ("DAV", 119, "M2"),
           ("ALI", 116, "A3"), ("ALI", 117, "W1"), ("ALI", 119, "A9"), ("BOB", 123, "W5"), ("ALI", 123, "A4"),
           ("ALI", 126, "W2"), ("DAV", 126, "M3"), ("ALI", 129, "A7"), ("ALI", 130, "W1"), ("BOB", 130, "R1"),
-          ("ALI", 131, "A7")]
+          ("ALI", 131, "A7"), ("ALI", 132, "A7")]
 for viewer, n, sid in expect:
     got = rid(viewer, n)
     check(got == sid, f"#{n} for {viewer}: {sid} (got {got})")
@@ -98,6 +98,9 @@ check(r["id"] == "A1" and "conflict kind not checked" in r["notes"] and "pages n
 check("conflict kind not checked" not in row("ALI", 101)["notes"] and "pages not checked" not in row("ALI", 101)["notes"],
       "... and only then")
 check("states:OPEN" in d.QUERY.replace(" ", ""), "only open pull requests are read: a merged one never appears")
+q = "".join(d.QUERY.split())
+check("latestReviews(first:30){nodes{author{__typename login}authorAssociation state submittedAt commit{oid}}}".replace(" ", "") in q.replace(" ", ""),
+      "the query reads the commit of each latest review (A7 tells the current head from an older commit by it)")
 check('"--paginate"' not in Path(d.__file__).read_text(encoding="utf-8"), "no --paginate in any call")
 s = mutate(108, lambda p, s, n: p.update(mergeable="UNKNOWN"))
 check("merge state not checked" in row("ALI", 108, s)["notes"] and any("had not yet computed" in x for x in page("ALI", s)["notes"]),
@@ -114,6 +117,29 @@ def ci(conclusion):
         p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0]["conclusion"] = conclusion
     return fn
 
+def second_job(conclusion):     # one more check run of the ci workflow next to the succeeded one
+    def fn(p, s, n):
+        nodes = p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]
+        nodes.append({**nodes[0], "name": "other", "conclusion": conclusion})
+    return fn
+
+
+for concl, want, sid in (("CANCELLED", ("none", "cancelled"), "A9"), ("STALE", ("none", "cancelled"), "A9"),
+                         ("ACTION_REQUIRED", ("waiting", ""), "W3")):
+    for how, fn in (("alone", ci(concl)), ("next to a success", second_job(concl))):
+        s = mutate(107, lambda p, s, n: (p["latestReviews"]["nodes"].clear(), fn(p, s, n)))
+        f = d.facts(next(p for p in s["prs"] if p["number"] == 107), s, d.People(PEOPLE))
+        check((f["ci"], f["ci_none_reason"]) == want, f"ci: a {concl} check {how} is {want}, never a pass ({f['ci']}, {f['ci_none_reason']})")
+        s111 = mutate(111, fn)
+        check(rid("DAV", 111, s111) != "M1" and rid("ALI", 111, s111) != "W2", f"... and no Ready to merge with a {concl} check {how}")
+s = mutate(110, lambda p, s, n: s["runs"].update({n: [{"name": "ci", "status": "completed", "conclusion": "cancelled", "url": "https://github.com/o/brain/actions/runs/110"}]}))
+r = row("ALI", 110, s)
+check(r["id"] == "A9" and r["line"] == "The check was cancelled: no result for your last push" and r["todo"] == "Re-run the check, or push again.",
+      f"A9: a cancelled ci run says so and asks for a re-run ({r['line']})")
+r = row("ALI", 107, mutate(107, lambda p, s, n: (p["latestReviews"]["nodes"].clear(), ci("ACTION_REQUIRED")(p, s, n))))
+check(r["id"] == "W3" and r["line"] == "The check waits for a maintainer's approval", f"a ci check waiting for approval: W3 ({r['id']})")
+check(rid("DAV", 112, mutate(112, lambda p, s, n: None)) == "M2" and rid("DAV", 107, mutate(107, ci("ACTION_REQUIRED"))) == "M2",
+      "... and M2 for the maintainer")
 gone("ALI", 101, "A1", lambda p, s, n: p.update(mergeable="MERGEABLE"), "the conflict")
 gone("ALI", 101, "A1", lambda p, s, n: s["overlap"].update({n: []}), "a page both sides changed")
 gone("ALI", 102, "A2", ci("SUCCESS"), "a failed ci check")
@@ -141,8 +167,37 @@ r = row("ALI", 129, mutate(129, lambda p, s, n: p["comments"]["nodes"].append(
 check(r["id"] == "A7" and r["todo"].startswith("Ask BOB to approve again") and r["also"] == ["New comment from BOB since your last push"],
       f"an older approval and a new comment: A7 (ask again) leads, A4 is a chip ({r})")
 r = row("ALI", 129)
-check(r["id"] == "A7" and "--by" not in r["todo"] and "/km pr" not in r["todo"] and r["line"] == "BOB approved an older commit, not the current head"
-      and r["todo"].startswith("Ask BOB to approve again"), f"A7: an approval of an older commit asks again, no --by ({r})")
+check(r["id"] == "A7" and "--by" not in r["todo"] and "/km pr" not in r["todo"]
+      and r["line"] == "BOB approved an older commit, not the current head; the page changed since"
+      and r["todo"] == "Ask BOB to approve again: the page changed after the approval (its content, owner, status or level, or it was not there).",
+      f"A7: an approval of an older commit where the page's content changed asks again, no --by ({r})")
+r = row("ALI", 132)
+check(r["id"] == "A7" and r["line"] == "BOB approved an older commit with the same content; the sign-off is not in the page yet"
+      and r["todo"] == PR107.replace("107", "132") + "It runs `km approve plant/page-0.md --by BOB`.",
+      f"A7: an older approval where the page's content (body and content fields) is the same at the head: /km pr records it ({r})")
+for what, fn in (("an older snapshot without the comparison", lambda p, s, n: s.pop("review_pages")),
+                 ("a comparison that could not be read", lambda p, s, n: s["review_pages"].pop(f"{'0' * 36}{9132:04x}:plant/page-0.md")),
+                 ("a page unread at the head", lambda p, s, n: s["docs"][n][0].update(digest=None)),
+                 ("a page absent at the approval's commit", lambda p, s, n: s["review_pages"].update({f"{'0' * 36}{9132:04x}:plant/page-0.md": None})),
+                 ("a review without its commit", lambda p, s, n: p["latestReviews"]["nodes"][0].pop("commit"))):
+    r = row("ALI", 132, mutate(132, fn))
+    check(r["id"] == "A7" and "--by" not in r["todo"] and "older commit, not the current head" in r["line"],
+          f"A7 with {what}: no --by, the older approval does not count as covering ({r['line']} / {r['todo']})")
+for what, then in (("a draft owned by ALI", {"status": "draft", "owners": ["ALI"]}), ("owned by someone else", {"owners": ["ALI"]}),
+                   ("a draft", {"status": "draft"}), ("at level ai", {"level": "ai"}), ("owned by @bob", {"owners": ["@bob"]})):
+    r = row("ALI", 132, mutate(132, lambda p, s, n: s["review_pages"][f"{9132:040x}:plant/page-0.md"].update(then)))
+    check(r["id"] == "A7" and "--by" not in r["todo"] and r["todo"].startswith("Ask BOB to approve again"),
+          f"A7: same content, but at the approval's commit the page was {what}: ask again, no --by ({r['todo']})")
+r = row("ALI", 132, mutate(132, lambda p, s, n: (s["docs"][n][0].update(digest=None), s["review_pages"].update({f"{9132:040x}:plant/page-0.md": None}))))
+check("--by" not in r["todo"], "A7: a page with no digest on either side (frontmatter that does not parse) is not the same content")
+r = row("ALI", 132, mutate(132, lambda p, s, n: s.pop("review_pages")))
+check(r["line"] == "BOB approved an older commit, not the current head; the page was not compared here"
+      and r["todo"] == "Ask Claude: `/km pr 132`: it checks whether the page changed since the approval; if it did, ask BOB to approve again.",
+      f"A7: where this page could not compare the content it says so and sends to /km pr, which compares it ({r})")
+check(d.content_digest("---\ntitle: T\nstatus: review\nowner: BOB\n---\nbody\n") == d.content_digest("---\ntitle: T\nstatus: accepted\nowner: CAR\nreviewed_by: x\n---\nbody\n")
+      != d.content_digest("---\ntitle: T2\nstatus: review\n---\nbody\n") and d.content_digest("no frontmatter") is None
+      and d.content_digest("---\ntitle: T\n---\nbody\n") != d.content_digest("---\ntitle: T\n---\nbody 2\n"),
+      "the content digest: bookkeeping (status, owner, reviewed_by) aside; a content field or the body changes it")
 nocommit = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"][0].pop("commit"))
 check("--by" not in row("ALI", 107, nocommit)["todo"] and "older commit" in row("ALI", 107, nocommit)["line"],
       "A7: an approval without a commit (an older snapshot) is not of the head")
@@ -152,7 +207,8 @@ check(f["approved_by_reviewer"] == [] and f["approved_stale"] == ["BOB"], "A7: n
 for what, fn in [("a draft", lambda d0: d0.update(status="draft")), ("someone else's", lambda d0: d0.update(owners=["ALI"])),
                  ("an accepted (unsigned)", lambda d0: d0.update(status="accepted")), ("a page of unknown status", lambda d0: d0.pop("status"))]:
     r = row("ALI", 107, mutate(107, lambda p, s, n: fn(s["docs"][n][0])))
-    check(r["id"] == "A7" and r["todo"] == PR107.rstrip() and r["line"] == "BOB approved the current head; no page in review here is theirs",
+    check(r["id"] == "A7" and r["todo"] == "Ask Claude: `/km pr 107`: it checks which page in review the approval may sign off, if any, and records only that."
+          and r["line"] == "BOB approved the current head; no page in review here is theirs",
           f"A7 on {what} page: /km pr, no --by ({r['todo']})")
     r = row("ALI", 129, mutate(129, lambda p, s, n: fn(s["docs"][n][0])))
     check(r["line"] == "BOB approved an older commit; no page in review here is theirs" and "--by" not in r["todo"]
@@ -182,6 +238,69 @@ both = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"].append(
 r = row("ALI", 107, both)
 check(r["todo"].endswith("--by BOB`.") and "(@mallory approved too, not in the people map: no sign-off)" in r["line"],
       "a mapped and an unmapped approval: --by the mapped initials, the other named as @login")
+mixed = mutate(107, lambda p, s, n: (s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["CAR"]}),
+                                     p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
+                                                                          "state": "APPROVED", "submittedAt": "2031-03-02T11:00:00Z", "commit": {"oid": "9" * 40}})))
+r = row("ALI", 107, mixed)
+check(r["line"] == "BOB approved the current head; the sign-off is not in the page yet (CAR approved an older commit, which does not cover plant/page-1.md)"
+      and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
+      f"A7: a fresh and an older approval, each on a page its approver owns: --by only for the fresh one, the older named in the line ({r})")
+carol_head = lambda p: p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
+                                                            "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z", "commit": {"oid": p["headRefOid"]}})
+both_own = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), carol_head(p)))
+r = row("ALI", 107, both_own)
+check(r["line"].startswith("BOB, CAR approved the current head") and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
+      f"A7: two owners of one page who both approved: one km approve for the page ({r['todo']})")
+two_pages = mutate(107, lambda p, s, n: s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md"}))
+check(row("ALI", 107, two_pages)["todo"].endswith("It runs `km approve plant/page-0.md plant/page-1.md --by BOB`."),
+      "A7: one approver's pages go into one km approve (gated together)")
+def again(at, actor="alice"):     # bob requested again on #129 at AT, by ACTOR (the approval was on 03-04, the push on 03-05)
+    def fn(p, s, n):
+        p["reviewRequests"]["nodes"].append({"requestedReviewer": {"__typename": "User", "login": "bob"}})
+        p["timelineItems"]["nodes"].append({"__typename": "ReviewRequestedEvent", "createdAt": at, "actor": {"__typename": "User", "login": actor},
+                                            "requestedReviewer": {"__typename": "User", "login": "bob"}})
+    return fn
+s = mutate(129, again("2031-03-06T08:00:00Z"))
+r = row("ALI", 129, s)
+check(r["id"] == "W1" and r["group"] == "wait" and not any("approve" in x for x in r["also"]) and rid("BOB", 129, s) == "R1",
+      f"an older approval, the author pushed and asked the approver again: the author waits (W1), the approver's turn (R1), one turn ({r['id']}, {r['also']})")
+s = mutate(132, lambda p, s, n: (s.pop("review_pages"), again("2031-03-06T08:00:00Z")(p, s, n)))
+check(rid("ALI", 132, s) == "W1", "... also where the content was not compared")
+def no_longer_requested(p, s, n):
+    again("2031-03-06T08:00:00Z")(p, s, n)
+    p["reviewRequests"]["nodes"].clear()
+check(rid("ALI", 129, mutate(129, no_longer_requested)) == "A7", "... but not once the request is gone again: A7 stays")
+def two_stale(p, s, n):     # bob and carol approved an older commit of page-0, both own it; only carol was asked again
+    s["docs"][n][0]["owners"] = ["BOB", "CAR"]
+    p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER", "state": "APPROVED",
+                                        "submittedAt": "2031-03-04T11:00:00Z", "commit": {"oid": "9" * 40}})
+    again("2031-03-06T08:00:00Z")(p, s, n)
+    p["reviewRequests"]["nodes"][-1]["requestedReviewer"]["login"] = "carol"
+    p["timelineItems"]["nodes"][-1]["requestedReviewer"]["login"] = "carol"
+r = row("ALI", 129, mutate(129, two_stale))
+check(r["id"] == "A7" and r["line"].startswith("BOB, CAR approved an older commit") and r["todo"].startswith("Ask BOB to approve again")
+      and "CAR" not in r["todo"], f"A7: of two approvers to ask again, the todo names only the one not asked again yet ({r['todo']})")
+for what, fn in (("before the push", again("2031-03-04T12:00:00Z")), ("by a bot", again("2031-03-06T08:00:00Z", "review-helper[bot]"))):
+    check(rid("ALI", 129, mutate(129, fn)) == "A7", f"... but not asked again {what}: A7 stays")
+K132 = f"{9132:040x}"
+def page1(p, s, n, owners=("BOB",), then=True):     # a second page in review on #132, the same (THEN) at the approval's commit or not
+    s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": list(owners)})
+    s["review_pages"][f"{K132}:plant/page-1.md"] = {**s["review_pages"][f"{K132}:plant/page-0.md"], "owners": list(owners),
+                                                  **({} if then else {"digest": "0badc0de0badc0de"})}
+r = row("ALI", 132, mutate(132, lambda p, s, n: page1(p, s, n, then=False)))
+check(r["line"] == "BOB approved an older commit with the same content; the sign-off is not in the page yet "
+      "(BOB approved an older commit, which does not cover plant/page-1.md)" and r["todo"].endswith("`km approve plant/page-0.md --by BOB`."),
+      f"A7: one approver, one page the same and one changed: the line names the page the approval does not cover ({r['line']})")
+fresh_car = lambda p: p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
+                                                          "state": "APPROVED", "submittedAt": "2031-03-06T11:00:00Z", "commit": {"oid": p["headRefOid"]}})
+r = row("ALI", 132, mutate(132, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), fresh_car(p))))
+check(r["todo"].endswith("It runs `km approve plant/page-0.md --by CAR`.") and "does not cover" not in r["line"],
+      f"A7: a page two owners approved goes to the approval of the head first, and the older one is not asked again ({r['todo']})")
+r = row("ALI", 129, mutate(129, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), fresh_car(p))))
+check("does not cover" not in r["line"] and "approve again" not in r["todo"],
+      f"A7: an older approval of a page another approval covers asks nobody again ({r['line']})")
+r = row("ALI", 107, mutate(107, lambda p, s, n: s["docs"][n][0].update(path="plant/a b;c.md")))
+check(r["todo"].endswith("It runs `km approve 'plant/a b;c.md' --by BOB`."), f"A7: a path in the command is quoted for the shell ({r['todo']})")
 owned = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["ALI"]), s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["BOB"]})))
 check(row("ALI", 107, owned)["todo"].endswith("It runs `km approve plant/page-1.md --by BOB`."), "A7 names only the open page the approver owns")
 nomap = lambda s, n: d.build(s, "alice", {}, [], own_pages=False)["turn"]
@@ -216,8 +335,11 @@ check(rid("BOB", 103, mutate(103, lambda p, s, n: p["reviewThreads"]["nodes"][0]
       "W4 gives way to R2 once the author answered")
 label_by_bob = mutate(111, lambda p, s, n: s["docs"][n][0].update(level="human"))
 check(rid("DAV", 111, label_by_bob) == "M1", "a label another person applied counts whatever the levels")
-check(row("DAV", 111)["todo"] == "Merge (rebase) after a last look: open change requests, unsigned human pages and pushes "
-      "after the label are checked neither here nor by `km ready`.", "M1 asks for a last look: neither this row nor km ready checks these")
+check(row("DAV", 111)["todo"] == "Merge (rebase) after a last look: open change requests, unsigned human pages and a push "
+      "after the label that moved the `Last reviewed:` line along are checked neither here nor by `km ready` (a push that "
+      "left the line behind drops this row).", "M1 asks for a last look: neither this row nor km ready checks these")
+check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(headRefOid="9" * 40))) != "M1",
+      "M1: a push after the label that left the Last reviewed: line behind drops the row, as its todo says")
 
 # --- km:ready set by the author, a bot or an app: km ready decides, never "Ready to merge" -------------
 def self_label(fn):
@@ -397,7 +519,7 @@ def aged(ages: dict) -> dict:
     return x
 old = aged({103: "2031-02-01T09:00:00Z", 101: "2031-03-10T09:00:00Z", 115: "2031-01-01T09:00:00Z", 114: "2031-01-01T09:00:00Z",
             117: "2031-02-01T09:00:00Z", 126: "2031-02-15T09:00:00Z", 119: "2031-01-01T09:00:00Z"})
-check([r["number"] for r in page("ALI", old)["turn"]] == [114, 115, 119, 103, 102, 104, 105, 106, 107, 109, 110, 116, 118, 120, 121, 122, 123, 125, 127, 128, 129, 131, 101],
+check([r["number"] for r in page("ALI", old)["turn"]] == [114, 115, 119, 103, 102, 104, 105, 106, 107, 109, 110, 116, 118, 120, 121, 122, 123, 125, 127, 128, 129, 131, 132, 101],
       "your turn: someone waiting for you first, then the oldest, then by number")
 check([r["number"] for r in page("ALI", old)["wait"]] == [117, 126, 108, 111, 112, 124, 130], "waiting on others: the oldest first, then by number")
 check([r["number"] for r in page("BOB", old)["turn"]] == [115, 117, 108, 124, 125, 130, 114],
@@ -432,6 +554,121 @@ d.gh_run = lambda *a, **k: (calls.append(a), Ran(files[:100]))[1]
 check(d.read_files(d.Api(), "o/brain", 1) is None, "a file list of 100 (one full page) counts as not read")
 d.gh_run = lambda *a, **k: (calls.append(a), Ran(files[:99]))[1]
 check(len(d.read_files(d.Api(), "o/brain", 1)) == 99 and "per_page=100" in calls[-1][1], "99 files are read, from one page of 100")
+d.gh_run = lambda *a, **k: (calls.append(a), Ran({"data": {"repository": {"c0": {"text": "---\ntitle: T\n---\nx\n", "isTruncated": False},
+                                                                          "c1": None, "c2": {"text": "x", "isTruncated": True}}}}))[1]
+asks = [("a" * 40, "p/0.md"), ("a" * 40, "p/1.md"), ("b" * 40, "p/0.md")]
+got = d.read_at_commits(d.Api(), "o", "brain", asks)
+check(got == {asks[0]: "---\ntitle: T\n---\nx\n", asks[1]: None} and 'c0:object(expression:"' + "a" * 40 + ':p/0.md")' in calls[-1][3],
+      f"a page at an approval's commit: its text, None where the commit has no such file, left out where truncated ({got})")
+d.gh_run = lambda *a, **k: None
+check(d.read_at_commits(d.Api(), "o", "brain", asks) == {}, "... and nothing where the read failed: the comparison is unknown, never equal")
+api = d.Api()
+d.gh_run = lambda *a, **k: Ran({"data": {"repository": {}}})
+d.read_at_commits(api, "o", "brain", [("a" * 40, f"p/{i}.md") for i in range(d.BLOB_BATCH * d.MAX_REVIEW_BATCHES + 1)])
+check(api.count == d.MAX_REVIEW_BATCHES == 5, f"the pages at older approvals' commits take at most {d.MAX_REVIEW_BATCHES} requests ({api.count})")
+asked = d.review_asks([p for p in SNAP["prs"] if p["number"] in (107, 129, 132, 127)], {int(k): v for k, v in SNAP["docs"].items()}, d.People(PEOPLE))
+check(asked == [(f"{9129:040x}", "plant/page-0.md"), (f"{9132:040x}", "plant/page-0.md")],
+      f"only approvals of an older commit, on pages in review at level human, are compared ({asked})")
+outsiders = copy.deepcopy(next(p for p in SNAP["prs"] if p["number"] == 132))
+outsiders["latestReviews"]["nodes"] = [{"author": {"__typename": "User", "login": f"out{i}"}, "authorAssociation": "NONE", "state": "APPROVED",
+                                        "commit": {"oid": f"{i:040x}"}} for i in range(1, 30)] + \
+    [{"author": {"__typename": "Bot", "login": "x[bot]"}, "state": "APPROVED", "commit": {"oid": "f" * 40}}]
+check(d.review_asks([outsiders], {132: SNAP["docs"]["132"]}, d.People(PEOPLE)) == [] == d.review_asks([outsiders], {132: SNAP["docs"]["132"]}, d.People({})),
+      "approvals A7 does not count (outsiders, a bot) ask for no page at their commit: they cannot push a counted one out")
+# collect reads the page at the older approval's commit and keeps its digest in the snapshot
+PAGE = "---\ntype: note\ntitle: T\naudience: internal\napproval: human\nowner: BOB\nstatus: review\n---\nbody\n"
+pr132 = copy.deepcopy(next(p for p in SNAP["prs"] if p["number"] == 132))
+real = d.read_prs, d.read_files, d.read_blobs, d.local_pages
+d.local_pages = lambda: []
+d.read_prs = lambda api, o, n: ({"defaultBranchRef": {"name": "main", "target": {"oid": "0" * 40}}}, [pr132], False)
+d.read_files = lambda api, repo, n: [{"filename": "plant/page-0.md", "previous_filename": None, "status": "modified", "sha": "e" * 40}]
+d.read_blobs = lambda api, o, n, shas: {"e" * 40: PAGE}
+for at_review, want in ((PAGE.replace("status: review", "status: review\nreviewed_by: x\ntags: [a]"), "--by BOB"),
+                        (PAGE.replace("body", "body 2"), "approve again"),
+                        (PAGE.replace("owner: BOB\nstatus: review", "owner: ALI\nstatus: draft"), "approve again"),
+                        (PAGE.replace("owner: BOB", "owner: ALI"), "approve again"),
+                        (PAGE.replace("status: review", "status: draft"), "approve again"),
+                        (PAGE.replace("approval: human", "approval: ai"), "approve again"),
+                        ("---\ntitle: &a [*a]\n---\nbody\n", "/km pr 132")):
+    d.gh_run = lambda *a, **k: Ran({"data": {"repository": {"c0": {"text": at_review, "isTruncated": False}}}}) if "c0:object" in " ".join(a) else None
+    live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+    live["today"] = SNAP["today"]
+    r = next(x for x in d.build(live, "ALI", PEOPLE, [])["turn"] if x["number"] == 132)
+    kept = [] if "&a" in at_review else [f"{9132:040x}:plant/page-0.md"]       # a page with an alias at that commit is not read
+    check(list(live["review_pages"]) == kept and want in r["todo"] and d.snapshot_problem(live) == "",
+          f"a live read compares the page at the approval's commit with the head: {want} ({r['todo']})")
+# an alias bomb (nested YAML aliases, 10 references a level) expands without end when a field is turned
+# into text, which raises nothing and no alarm interrupts: refused before parsing, checked in a child
+# process with a 20 s timeout
+import subprocess  # noqa: E402
+BOMB = "---\ntype: note\ntitle: T\nx0: &a0 [y]\n" + "".join(f"x{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]\n" for i in range(1, 12)) + \
+    "owner: *a11\nstatus: review\n---\nbody\n"
+probe = ("import json, sys; from km import dashboard as d; b, p = json.load(sys.stdin); "
+         "print(json.dumps([d.safe_facts(b), d.page_then(b), d.has_alias(b), d.has_alias(p), d.has_alias(\"---\\na: '*b'\\n---\\n*x* body\\n\")]))")
+try:
+    out = subprocess.run([sys.executable, "-c", probe], input=json.dumps([BOMB, PAGE]), capture_output=True, text=True, timeout=20)
+    got = json.loads(out.stdout or "null") or out.stderr[-300:]
+except subprocess.TimeoutExpired:
+    got = "hang"
+check(got == [None, {}, True, False, False] and len(BOMB) < 1000,
+      f"a frontmatter with a YAML alias from a pull request is not read, at once; a '*' in a string or the body is no alias ({got})")
+# the guard scans the very block the parsers read: a frontmatter that closes on "---x" (common._FM ends the
+# block at the first "\n---"), or one with a BOM and CRLF line ends, cannot slip an alias past it
+for what, v in (("closed by ---x", BOMB.replace("\n---\nbody", "\n---x\nbody")), ("a BOM and CRLF", "\ufeff" + BOMB.replace("\n", "\r\n")),
+                ("closed by --- and trailing blanks", BOMB.replace("\n---\nbody", "\n---  \nbody"))):
+    try:
+        out = subprocess.run([sys.executable, "-c", "import json, sys; from km import dashboard as d; print(json.dumps(d.safe_facts(sys.stdin.read())))"],
+                             input=v, capture_output=True, text=True, timeout=20, encoding="utf-8")
+        got = json.loads(out.stdout or '"none"')
+    except subprocess.TimeoutExpired:
+        got = "hang"
+    check(got is None, f"an alias bomb in a frontmatter {what} is refused too ({got})")
+# a deep nesting costs at most MAX_DEPTH levels of the scan: 60 KB of nested brackets (under MAX_BLOCK)
+# is refused at once; a block past MAX_BLOCK is refused unread
+import time  # noqa: E402
+for what, v, limit in (("60 KB of nested brackets", "---\ntitle: " + "[" * 30000 + "]" * 30000 + "\n---\nbody\n", 2.0),
+                       ("a block past MAX_BLOCK", "---\ntitle: T\nnote: " + "x" * (d.MAX_BLOCK + 10) + "\n---\nbody\n", 2.0),
+                       ("MAX_DEPTH + 1 levels, the mapping counted", "---\ntitle: " + "[" * 20 + "]" * 20 + "\n---\nbody\n", 2.0)):
+    t0 = time.monotonic()
+    try:
+        out = subprocess.run([sys.executable, "-c", "import json, sys; from km import dashboard as d; print(json.dumps(d.safe_facts(sys.stdin.read())))"],
+                             input=v, capture_output=True, text=True, timeout=30, encoding="utf-8")
+        got = json.loads(out.stdout or '"none"')
+    except subprocess.TimeoutExpired:
+        got = "hang"
+    took = time.monotonic() - t0
+    check(got is None and took < limit, f"{what} in a frontmatter from a pull request is not read, at once ({got}, {took:.2f} s)")
+check(d.safe_facts("---\ntitle: " + "[" * 19 + "]" * 19 + "\n---\nbody\n") is not None and d.safe_facts(PAGE)["read"],
+      "a nesting of MAX_DEPTH levels and a plain page are still read")
+# a crafted frontmatter in any pull request marks that page not read; it never stops the run
+d.read_files = lambda api, repo, n: [{"filename": f"plant/page-{i}.md", "previous_filename": None, "status": "modified", "sha": f"{i:040x}"}
+                                     for i in range(3)]
+d.read_blobs = lambda api, o, n, shas: {f"{0:040x}": "---\ntitle: &a [*a]\nevidence: &b {k: *b}\n---\nbody\n",
+                                        f"{1:040x}": "---\ntitle: " + "[" * 3000 + "]" * 3000 + "\n---\nbody\n", f"{2:040x}": PAGE}
+d.gh_run = lambda *a, **k: None
+live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+got = [(x["path"], x["read"]) for x in live["docs"]["132"]]
+r = next(x for x in d.build(live, "ALI", PEOPLE, [])["turn"] if x["number"] == 132)
+check(got == [("plant/page-0.md", False), ("plant/page-1.md", False), ("plant/page-2.md", True)]
+      and any("could not be read, marked not checked: #132 plant/page-0.md, #132 plant/page-1.md" in x for x in live["notes"]) and "pages not checked" in r["notes"]
+      and d.render(d.build(live, "ALI", PEOPLE, []), "brain"),
+      f"a self-referencing alias or a frontmatter nested too deeply: that page not read (a note says so), the page still written ({got})")
+many = copy.deepcopy(pr132)
+many["latestReviews"]["nodes"] = [{"author": {"__typename": "User", "login": f"m{i}"}, "authorAssociation": "MEMBER", "state": "APPROVED",
+                                   "commit": {"oid": f"{i:040x}"}} for i in range(1, 6)]
+d.read_prs = lambda api, o, n: ({"defaultBranchRef": {"name": "main", "target": {"oid": "0" * 40}}}, [many], False)
+d.read_files = lambda api, repo, n: [{"filename": f"plant/p{i}.md", "previous_filename": None, "status": "modified", "sha": "e" * 40} for i in range(41)]
+d.read_blobs = lambda api, o, n, shas: {"e" * 40: PAGE}
+live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+check(any("only 200 of 205 were compared (A7)" in x for x in live["notes"]), f"A7: a cut of the pages at older approvals' commits is named ({live['notes']})")
+d.local_pages = lambda: [{"path": f"plant/m{j}.md", "owners": ["BOB"], "open_mentions": list(range(1000 + 20 * j, 1020 + 20 * j))} for j in range(6)]
+calls.clear()
+d.gh_run = lambda *a, **k: (calls.append(a), None)[1]
+live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+asked = [x for x in calls if "issueOrPullRequest" in " ".join(x)]
+check(len(asked) == 2 and "n1099:" in asked[-1][3] and "n1100:" not in " ".join(asked[-1]) and any("only the first 100 were looked up" in x for x in live["notes"]),
+      f"D4: 120 numbers: the first 100 are looked up in two requests, a note names the cut ({len(asked)})")
+d.read_prs, d.read_files, d.read_blobs, d.local_pages = real
 d.gh_run = real_gh
 
 # --- rule A: a requested reviewer who answered after the last push ----------------------------------
@@ -469,6 +706,29 @@ by_thread = mutate(123, lambda p, s, n: (p["comments"]["nodes"].clear(), p["revi
     {"isResolved": True, "first": {"nodes": [{"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/123#t"}]},
      "last": {"nodes": [{"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/123#t"}]}})))
 check(rid("BOB", 123, by_thread) == "W5", "a review comment answers too")
+def asked_again(actor):     # a request to bob after his comment on #123, made by ACTOR (None: no actor key, an older snapshot)
+    def fn(p, s, n):
+        e = {"__typename": "ReviewRequestedEvent", "createdAt": "2031-03-07T08:00:00Z", "requestedReviewer": {"__typename": "User", "login": "bob"}}
+        if actor != "absent":
+            e["actor"] = actor
+        p["timelineItems"]["nodes"].append(e)
+    return fn
+
+
+for actor, want, what in (({"__typename": "Bot", "login": "review-helper"}, "W5", "a bot"),
+                          ({"__typename": "Bot", "login": "some-app"}, "W5", "an app's bot account"),
+                          ({"__typename": "User", "login": "mallory"}, "W5", "a login the people map lacks"),
+                          (None, "W5", "an unknown actor (a deleted account)"),
+                          ({"__typename": "User", "login": "Alice"}, "R1", "the author"),
+                          ({"__typename": "User", "login": "carol"}, "R1", "a person in the people map"),
+                          ("absent", "R1", "nobody saved (an older snapshot: as before)")):
+    s = mutate(123, asked_again(actor))
+    check(rid("BOB", 123, s) == want and row("ALI", 123, s)["line"].startswith("BOB answered" if want == "W5" else "New comment from BOB"),
+          f"rule A: a new request after the answer, made by {what}: {'still waits on the author' if want == 'W5' else 'the reviewer turn again'} "
+          f"(BOB {rid('BOB', 123, s)}, ALI {rid('ALI', 123, s)})")
+bot_again = mutate(130, lambda p, s, n: p["timelineItems"]["nodes"][-1].update(actor={"__typename": "Bot", "login": "review-helper"}))
+check(rid("ALI", 130, bot_again) == "A3", "A3: a request after the push made by a bot is no asking again: still A3")
+check("ReviewRequestedEvent{createdAtactor{__typenamelogin}requestedReviewer" in "".join(d.QUERY.split()), "the query reads who made each review request")
 by_bot = mutate(123, lambda p, s, n: p["comments"]["nodes"][0]["author"].update(login="helper[bot]", __typename="Bot"))
 check(rid("BOB", 123, by_bot) == "R1", "a bot's comment answers nothing")
 
@@ -505,6 +765,54 @@ odd = copy.deepcopy(SNAP)
 odd["default_branch"] = "feat/a b#1"
 check(next(r for r in page("BOB", odd)["pages"] if r["path"] == "plant/overdue.md")["link"]
       == "https://github.com/o/brain/blob/feat/a%20b%231/plant/overdue.md", "the branch in a page link is URL-encoded, its slash kept")
+
+# D4: a page that calls a pull request open which was merged or closed
+for body, want in (("PR #12 open", [12]), ("#12 is still open.", [12]), ("pull request #12 (open)", [12]), ("#12 noch offen", [12]),
+                   ("#12 ist offen", [12]), ("Open PR #12 waits", [12]), ("offene PR #12", [12]), ("#3 open, #4 OPEN", [3, 4]),
+                   ("#12 opened the topic", []), ("#12 is not open", []), ("#12 offene Punkte", []), ("o/other#12 open", []),
+                   ("https://x.example/page#12 open", []), ("see `#12 open`", []), ("```\n#12 open\n```\n", []),
+                   ("&#12 open", []), ("##12 open", []), ("#0 open", []),
+                   ("[#12 open](https://github.com/o/other/pull/12)", []), ("see #12\n\nOpen items follow", []), ("see #12\n## Open", []), ("see #12\n\nOpen. Next", []), ("the valve is open\nPR #12 fixed it", []),
+                   ("- item\n\n  ```\n  #12 open\n  ```\n", []), ("```\n#12 open\n", []), ("text\n\n    #12 open\n", []),
+                   ("``#12 open``", []), ("<!-- #12 open -->", []), ("#12 open questions", []), ("## #12 open points", []),
+                   ("PR #12 open-sources the parser", []), ("to open PR #12 in the browser", []), ("please open PR #12 again", []),
+                   ("the then-open PR #12 was merged", []), ("PR #12 (open until May, then merged)", []), ("Step #3 open the valve", []),
+                   ("issue #12 open", []), ("#12 open and waiting", [12]), ("PR #12 is open since Monday", [12]),
+                   ("- PR #12 open\n", [12]), ("| #12 | open |", []), ("#12 open: waits for CAR", [12]),
+                   ("**PR #12 is still open**", [12]), ("_#12 open_", [12]), ("**#12** is open", [12]), ("*#12 open*.", [12]),
+                   ("~~#12 open~~", []), ("~~PR #12 is still open~~", []), ("~~open PR #12~~", []), ("~~#12 open~~.", []), ("~~#12 open.~~", []), ("~~PR #12 open, waits~~", []), ("~~PR #12 open~~ merged", []), ("__PR #12 noch offen__ seit Montag", [12]), ("_open PR #12_", [12]),
+                   ("**#12 open questions**", []), ("foo_#12 open", []), ("#12 opener", []), ("#12x open", []), ("open PR #12x", [])):
+    check(d.open_mentions(body) == want, f"D4 pattern: {body!r} -> {want} ({d.open_mentions(body)})")
+def d4(snap):
+    return [(r["id"], r["line"]) for r in page("BOB", snap)["pages"] if r["path"] == "plant/soon.md"]
+ment = copy.deepcopy(SNAP)
+ment["pages"][1]["open_mentions"] = [131, 140, 141, 142, 143]
+ment["mentions"] = {"131": "OPEN", "140": "MERGED", "141": "CLOSED", "142": None}
+check(d4(ment) == [("D4", "Calls #140, #141 open, but #140 was merged, #141 was closed"), ("D2", "Review due on 2031-04-02")],
+      f"D4: a merged and a closed pull request the page calls open, beside the page's other row; open, issue and unread raise nothing ({d4(ment)})")
+check(next(r for r in page("BOB", ment)["pages"] if r["id"] == "D4")["todo"] == "Update the page in a PR: say what became of the pull request.",
+      "D4 asks for an update in a PR")
+check([x["id"] for x in page("ALI", ment)["pages"]] == [x["id"] for x in page("ALI")["pages"]], "D4 is only on the page owner's list")
+old_snap = copy.deepcopy(ment)
+del old_snap["mentions"]
+check(d4(old_snap) == [("D2", "Review due on 2031-04-02")], "a snapshot without the looked-up states raises no D4")
+check([(x["id"], x["path"]) for x in page("BOB", ment)["pages"]][:3] == [("D1", "plant/overdue.md"), ("D3", "plant/in-review-ai.md"),
+                                                                       ("D3", "plant/in-review-human.md")], "D4 sorts among the pages in review")
+class Partial:
+    returncode, stdout = 1, json.dumps({"data": {"repository": {"n7": {"__typename": "PullRequest", "state": "MERGED"}, "n8": None,
+                                                                 "n9": {"__typename": "Issue"}, "n11": None}},
+                                "errors": [{"type": "NOT_FOUND", "path": ["repository", "n8"], "message": "x"},
+                                           {"type": "SERVICE_UNAVAILABLE", "path": ["repository", "n11"], "message": "y"}]}).encode()
+calls.clear()
+d.gh_run = lambda *a, **k: (calls.append(a), Partial())[1]
+check(d.read_states(d.Api(), "o", "brain", [7, 8, 9, 10, 11]) == {7: "MERGED", 8: None, 9: None},
+      "D4 states: an unknown number fails only its alias; an issue is no pull request; an alias failed otherwise is not read (a note names it)")
+check(len(calls) == 1 and "n7:issueOrPullRequest(number:7)" in calls[0][3], "... in one request")
+api = d.Api()
+d.gh_run = lambda *a, **k: None
+check(d.read_states(api, "o", "brain", list(range(1, d.MAX_MENTIONS + 1))) == {} and api.count == d.MAX_MENTIONS // d.MENTION_BATCH == 2,
+      "D4 states: a failed read is no state; 100 numbers take two requests")
+d.gh_run = real_gh
 
 stale = copy.deepcopy(SNAP)
 stale["default_oid"] = "f" * 40
@@ -706,6 +1014,16 @@ ini_doc = variant(rows=[{"id": "i", "for": {"initials": "DAV"}, "group": "turn",
 for people, what in ((PEOPLE, "with a people map"), ({}, "no people map")):
     got = [r["line"] for r in d.build(with_rows(ini_doc), "dav" if people else "Dav", people, [], own_pages=False, known=None)["sources"][0]["rows"]]
     check(got == ["bare DAV"], f"{what}: a viewer known by login only never gets an {{\"initials\": ...}} row, a bare string is their login ({got})")
+at_doc = variant(rows=[{"id": "b", "for": "@Dav", "group": "turn", "line": "bare @Dav", "since": "2031-03-10"},
+                       {"id": "l", "for": {"login": "@dav"}, "group": "turn", "line": "login @dav", "since": "2031-03-10"},
+                       {"id": "m", "for": "@Dave", "group": "turn", "line": "bare @Dave", "since": "2031-03-10"},
+                       {"id": "i", "for": {"initials": "@dav"}, "group": "turn", "line": "initials @dav", "since": "2031-03-10"},
+                       {"id": "t", "for": "team:ops", "group": "turn", "line": "team", "since": "2031-03-10"}])
+got = [r["line"] for r in d.build(with_rows(at_doc), "dav", {}, [], own_pages=False, known=None)["sources"][0]["rows"]]
+check(got == ["bare @Dav", "login @dav"], f"a for of @login (bare or as login) is that login, in any case ({got})")
+at_src = d.build(with_rows(at_doc), "DAV", PEOPLE, [], known=KNOWN)["sources"][0]
+check([r["line"] for r in at_src["rows"]] == ["bare @Dave"] and at_src["unknown"] == 4,
+      f"... a mapped @login is its person; @initials and team: name nobody, counted as unknown ({[r['line'] for r in at_src['rows']]}, {at_src['unknown']})")
 j = json.dumps(d.build(with_rows(GOOD), "BOB", PEOPLE, [], known=KNOWN), sort_keys=True)
 check('"origin": "source:tracker"' in j and '"origin": "km"' in j, "--json tags every row with its origin")
 check(not d.build(SNAP, "BOB", PEOPLE, [])["sources"], "a snapshot without sources has none")
@@ -777,7 +1095,13 @@ SHAPES = [(("files", "101"), [1, "x", [1], [{"filename": 1}], [{"filename": "a",
           (("pages",), [[1], ["x"]], "pages is not a list of objects"),
           (("default_oid",), [5, [], {}], "default_oid or local_commit is not a string"),
           (("local_commit",), [5, True], "default_oid or local_commit is not a string"),
-          (("maintainers_kind",), ["both", "", "Logins"], "maintainers_kind is neither initials nor logins")]
+          (("maintainers_kind",), ["both", "", "Logins"], "maintainers_kind is neither initials nor logins"),
+          (("review_pages",), [[], "x", 1], "review_pages is not dict"),
+          (("review_pages", "a:b"), [1, [], {"owners": "BOB"}, {"digest": 1}, {"level": []}], "review_pages of a:b is not a page"),
+          (("docs", "107", 0, "digest"), [1, []], "docs of #107 is not a list of docs"),
+          (("mentions",), [[], "x"], "mentions is not dict"),
+          (("mentions", "12"), [1, []], "mentions is not a map of pull request states"),
+          (("pages", 0, "open_mentions"), ["x", ["12"], [True]], "pages holds a page that is not one")]
 for path, values, why in SHAPES:
     for v in values:
         s = copy.deepcopy(SNAP)
@@ -816,24 +1140,46 @@ finally:
     d.people_map = d_map
 check(code == 0 and json.loads(out)["own_pages"] and json.loads(out)["viewer"] == "alice",
       f"a map entry alice: alice counts as mapped: the pages are checked ({code} {err.strip()})")
-def m_cli(**changes):     # the M rows of DAV's page from the command, with the people map of the fixture
+def m_cli(drop=(), notes=None, **changes):     # the M rows of DAV's page from the command, with the people map of the fixture
     d_map, d.people_map = d.people_map, lambda: PEOPLE
     try:
-        code, out, err = cli({**SNAP, **changes}, ("--as", "DAV"))
+        code, out, err = cli({k: v for k, v in {**SNAP, **changes}.items() if k not in drop}, ("--as", "DAV"))
     finally:
         d.people_map = d_map
+    if notes is not None and code == 0:
+        notes.extend(json.loads(out)["notes"])
     return sorted(x["id"] for g in ("turn", "wait") for x in json.loads(out)[g] if x["id"].startswith("M")) if code == 0 else err
 
 
 check(m_cli(maintainers=["dave"], maintainers_kind="logins") == M_ALL and m_cli(maintainers=["dave"], maintainers_kind="initials") == []
       and m_cli(maintainers=["DAV"], maintainers_kind="initials") == M_ALL,
       "the command reads the snapshot's maintainers as the kind it saved: logins or initials")
-check(m_cli(maintainers=["dave"]) == M_ALL, "a snapshot without the kind, no maintainers: in the schema: logins, as a live run reads them")
+said: list = []
+check(m_cli(drop=("maintainers_kind",), maintainers=["DAV"], notes=said) == [] == m_cli(drop=("maintainers_kind",), maintainers=["dave"])
+      and any("does not say whether its maintainers are initials or logins" in x for x in said),
+      f"a snapshot without the kind names no maintainer, either way the letters could be read, and says so ({said})")
+said = []
+check(m_cli(drop=("maintainers_kind",), maintainers=[], notes=said) == [] and not any("initials or logins" in x for x in said),
+      "... no such note without maintainers")
 
 # --- the people map -------------------------------------------------------------------------------
 check(people_problem({}, None) is None and people_problem({"alice": "ALI"}, ["ALI"]) is None, "a people map and maintainers list pass")
 check(people_problem(["alice"], None) is not None and people_problem({"alice": 7}, None) is not None, "a people map that is no mapping of strings fails")
 check(people_problem(None, "ALI") is not None, "maintainers must be a list")
+for people, maint, what in (({"zed": "@bob"}, None, "people initials @bob"), ({"a": "team:x"}, None, "people initials team:x"),
+                            ({}, ["@dav"], "a maintainer @dav"), ({}, ["team:ops"], "a maintainer team:ops")):
+    check((people_problem(people, maint) or "").startswith("initials in people and maintainers never start with @ or team:"),
+          f"initials that read as a login or a team are refused: {what}")
+check(people_problem({"zed": "Z@"}, ["Z@"]) is None, "... only at the start")
+# frontmatter `owner: "@zed"` or `team:x` names nobody: not the viewer known by login zed, not --as @zed
+at_owner = mutate(114, lambda p, s, n: s["docs"][n][0].update(owners=["@zed", "team:ops"]))
+for v, people in (("zed", NO_MAP), ("zed", PEOPLE), ("ops", NO_MAP)):
+    check(not any(x["id"] == "R3" for x in d.build(at_owner, v, people, [], own_pages=False)["turn"]),
+          f"an owner @zed or team:ops owns nothing for the login {v} ({'map' if people else 'no map'})")
+check(rid("BOB", 114, mutate(114, lambda p, s, n: s["docs"][n][0].update(owners=["@zed", "BOB"]))) == "R3", "... and the initials beside them still do")
+at_page = copy.deepcopy(SNAP)
+at_page["pages"][0]["owners"] = ["@zed"]
+check(not any(r["path"] == "plant/overdue.md" for r in d.build(at_page, "@zed", PEOPLE, [])["pages"]), "a page owned by @zed is no one's page")
 
 print(f"dashboard_check: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)
