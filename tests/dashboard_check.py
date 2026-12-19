@@ -57,7 +57,7 @@ expect = [("ALI", 101, "A1"), ("ALI", 102, "A2"), ("ALI", 103, "A3"), ("ALI", 10
           ("BOB", 114, "R3"), ("BOB", 103, "W4"), ("DAV", 111, "M1"), ("DAV", 112, "M2"), ("DAV", 119, "M2"),
           ("ALI", 116, "A3"), ("ALI", 117, "W1"), ("ALI", 119, "A9"), ("BOB", 123, "W5"), ("ALI", 123, "A4"),
           ("ALI", 126, "W2"), ("DAV", 126, "M3"), ("ALI", 129, "A7"), ("ALI", 130, "W1"), ("BOB", 130, "R1"),
-          ("ALI", 131, "A7")]
+          ("ALI", 131, "A7"), ("ALI", 132, "A7")]
 for viewer, n, sid in expect:
     got = rid(viewer, n)
     check(got == sid, f"#{n} for {viewer}: {sid} (got {got})")
@@ -167,8 +167,37 @@ r = row("ALI", 129, mutate(129, lambda p, s, n: p["comments"]["nodes"].append(
 check(r["id"] == "A7" and r["todo"].startswith("Ask BOB to approve again") and r["also"] == ["New comment from BOB since your last push"],
       f"an older approval and a new comment: A7 (ask again) leads, A4 is a chip ({r})")
 r = row("ALI", 129)
-check(r["id"] == "A7" and "--by" not in r["todo"] and "/km pr" not in r["todo"] and r["line"] == "BOB approved an older commit, not the current head"
-      and r["todo"].startswith("Ask BOB to approve again"), f"A7: an approval of an older commit asks again, no --by ({r})")
+check(r["id"] == "A7" and "--by" not in r["todo"] and "/km pr" not in r["todo"]
+      and r["line"] == "BOB approved an older commit, not the current head; the page changed since"
+      and r["todo"] == "Ask BOB to approve again: the page changed after the approval (its content, owner, status or level, or it was not there).",
+      f"A7: an approval of an older commit where the page's content changed asks again, no --by ({r})")
+r = row("ALI", 132)
+check(r["id"] == "A7" and r["line"] == "BOB approved an older commit with the same content; the sign-off is not in the page yet"
+      and r["todo"] == PR107.replace("107", "132") + "It runs `km approve plant/page-0.md --by BOB`.",
+      f"A7: an older approval where the page's content (body and content fields) is the same at the head: /km pr records it ({r})")
+for what, fn in (("an older snapshot without the comparison", lambda p, s, n: s.pop("review_pages")),
+                 ("a comparison that could not be read", lambda p, s, n: s["review_pages"].pop(f"{'0' * 36}{9132:04x}:plant/page-0.md")),
+                 ("a page unread at the head", lambda p, s, n: s["docs"][n][0].update(digest=None)),
+                 ("a page absent at the approval's commit", lambda p, s, n: s["review_pages"].update({f"{'0' * 36}{9132:04x}:plant/page-0.md": None})),
+                 ("a review without its commit", lambda p, s, n: p["latestReviews"]["nodes"][0].pop("commit"))):
+    r = row("ALI", 132, mutate(132, fn))
+    check(r["id"] == "A7" and "--by" not in r["todo"] and "older commit, not the current head" in r["line"],
+          f"A7 with {what}: no --by, the older approval does not count as covering ({r['line']} / {r['todo']})")
+for what, then in (("a draft owned by ALI", {"status": "draft", "owners": ["ALI"]}), ("owned by someone else", {"owners": ["ALI"]}),
+                   ("a draft", {"status": "draft"}), ("at level ai", {"level": "ai"}), ("owned by @bob", {"owners": ["@bob"]})):
+    r = row("ALI", 132, mutate(132, lambda p, s, n: s["review_pages"][f"{9132:040x}:plant/page-0.md"].update(then)))
+    check(r["id"] == "A7" and "--by" not in r["todo"] and r["todo"].startswith("Ask BOB to approve again"),
+          f"A7: same content, but at the approval's commit the page was {what}: ask again, no --by ({r['todo']})")
+r = row("ALI", 132, mutate(132, lambda p, s, n: (s["docs"][n][0].update(digest=None), s["review_pages"].update({f"{9132:040x}:plant/page-0.md": None}))))
+check("--by" not in r["todo"], "A7: a page with no digest on either side (frontmatter that does not parse) is not the same content")
+r = row("ALI", 132, mutate(132, lambda p, s, n: s.pop("review_pages")))
+check(r["line"] == "BOB approved an older commit, not the current head; the page was not compared here"
+      and r["todo"] == "Ask Claude: `/km pr 132`: it checks whether the page changed since the approval; if it did, ask BOB to approve again.",
+      f"A7: where this page could not compare the content it says so and sends to /km pr, which compares it ({r})")
+check(d.content_digest("---\ntitle: T\nstatus: review\nowner: BOB\n---\nbody\n") == d.content_digest("---\ntitle: T\nstatus: accepted\nowner: CAR\nreviewed_by: x\n---\nbody\n")
+      != d.content_digest("---\ntitle: T2\nstatus: review\n---\nbody\n") and d.content_digest("no frontmatter") is None
+      and d.content_digest("---\ntitle: T\n---\nbody\n") != d.content_digest("---\ntitle: T\n---\nbody 2\n"),
+      "the content digest: bookkeeping (status, owner, reviewed_by) aside; a content field or the body changes it")
 nocommit = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"][0].pop("commit"))
 check("--by" not in row("ALI", 107, nocommit)["todo"] and "older commit" in row("ALI", 107, nocommit)["line"],
       "A7: an approval without a commit (an older snapshot) is not of the head")
@@ -178,7 +207,8 @@ check(f["approved_by_reviewer"] == [] and f["approved_stale"] == ["BOB"], "A7: n
 for what, fn in [("a draft", lambda d0: d0.update(status="draft")), ("someone else's", lambda d0: d0.update(owners=["ALI"])),
                  ("an accepted (unsigned)", lambda d0: d0.update(status="accepted")), ("a page of unknown status", lambda d0: d0.pop("status"))]:
     r = row("ALI", 107, mutate(107, lambda p, s, n: fn(s["docs"][n][0])))
-    check(r["id"] == "A7" and r["todo"] == PR107.rstrip() and r["line"] == "BOB approved the current head; no page in review here is theirs",
+    check(r["id"] == "A7" and r["todo"] == "Ask Claude: `/km pr 107`: it checks which page in review the approval may sign off, if any, and records only that."
+          and r["line"] == "BOB approved the current head; no page in review here is theirs",
           f"A7 on {what} page: /km pr, no --by ({r['todo']})")
     r = row("ALI", 129, mutate(129, lambda p, s, n: fn(s["docs"][n][0])))
     check(r["line"] == "BOB approved an older commit; no page in review here is theirs" and "--by" not in r["todo"]
@@ -212,9 +242,65 @@ mixed = mutate(107, lambda p, s, n: (s["docs"][n].append({**s["docs"][n][0], "pa
                                      p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
                                                                           "state": "APPROVED", "submittedAt": "2031-03-02T11:00:00Z", "commit": {"oid": "9" * 40}})))
 r = row("ALI", 107, mixed)
-check(r["line"] == "BOB approved the current head; the sign-off is not in the page yet (CAR approved an older commit)"
+check(r["line"] == "BOB approved the current head; the sign-off is not in the page yet (CAR approved an older commit, which does not cover plant/page-1.md)"
       and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
       f"A7: a fresh and an older approval, each on a page its approver owns: --by only for the fresh one, the older named in the line ({r})")
+carol_head = lambda p: p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
+                                                            "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z", "commit": {"oid": p["headRefOid"]}})
+both_own = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), carol_head(p)))
+r = row("ALI", 107, both_own)
+check(r["line"].startswith("BOB, CAR approved the current head") and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
+      f"A7: two owners of one page who both approved: one km approve for the page ({r['todo']})")
+two_pages = mutate(107, lambda p, s, n: s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md"}))
+check(row("ALI", 107, two_pages)["todo"].endswith("It runs `km approve plant/page-0.md plant/page-1.md --by BOB`."),
+      "A7: one approver's pages go into one km approve (gated together)")
+def again(at, actor="alice"):     # bob requested again on #129 at AT, by ACTOR (the approval was on 03-04, the push on 03-05)
+    def fn(p, s, n):
+        p["reviewRequests"]["nodes"].append({"requestedReviewer": {"__typename": "User", "login": "bob"}})
+        p["timelineItems"]["nodes"].append({"__typename": "ReviewRequestedEvent", "createdAt": at, "actor": {"__typename": "User", "login": actor},
+                                            "requestedReviewer": {"__typename": "User", "login": "bob"}})
+    return fn
+s = mutate(129, again("2031-03-06T08:00:00Z"))
+r = row("ALI", 129, s)
+check(r["id"] == "W1" and r["group"] == "wait" and not any("approve" in x for x in r["also"]) and rid("BOB", 129, s) == "R1",
+      f"an older approval, the author pushed and asked the approver again: the author waits (W1), the approver's turn (R1), one turn ({r['id']}, {r['also']})")
+s = mutate(132, lambda p, s, n: (s.pop("review_pages"), again("2031-03-06T08:00:00Z")(p, s, n)))
+check(rid("ALI", 132, s) == "W1", "... also where the content was not compared")
+def no_longer_requested(p, s, n):
+    again("2031-03-06T08:00:00Z")(p, s, n)
+    p["reviewRequests"]["nodes"].clear()
+check(rid("ALI", 129, mutate(129, no_longer_requested)) == "A7", "... but not once the request is gone again: A7 stays")
+def two_stale(p, s, n):     # bob and carol approved an older commit of page-0, both own it; only carol was asked again
+    s["docs"][n][0]["owners"] = ["BOB", "CAR"]
+    p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER", "state": "APPROVED",
+                                        "submittedAt": "2031-03-04T11:00:00Z", "commit": {"oid": "9" * 40}})
+    again("2031-03-06T08:00:00Z")(p, s, n)
+    p["reviewRequests"]["nodes"][-1]["requestedReviewer"]["login"] = "carol"
+    p["timelineItems"]["nodes"][-1]["requestedReviewer"]["login"] = "carol"
+r = row("ALI", 129, mutate(129, two_stale))
+check(r["id"] == "A7" and r["line"].startswith("BOB, CAR approved an older commit") and r["todo"].startswith("Ask BOB to approve again")
+      and "CAR" not in r["todo"], f"A7: of two approvers to ask again, the todo names only the one not asked again yet ({r['todo']})")
+for what, fn in (("before the push", again("2031-03-04T12:00:00Z")), ("by a bot", again("2031-03-06T08:00:00Z", "review-helper[bot]"))):
+    check(rid("ALI", 129, mutate(129, fn)) == "A7", f"... but not asked again {what}: A7 stays")
+K132 = f"{9132:040x}"
+def page1(p, s, n, owners=("BOB",), then=True):     # a second page in review on #132, the same (THEN) at the approval's commit or not
+    s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": list(owners)})
+    s["review_pages"][f"{K132}:plant/page-1.md"] = {**s["review_pages"][f"{K132}:plant/page-0.md"], "owners": list(owners),
+                                                  **({} if then else {"digest": "0badc0de0badc0de"})}
+r = row("ALI", 132, mutate(132, lambda p, s, n: page1(p, s, n, then=False)))
+check(r["line"] == "BOB approved an older commit with the same content; the sign-off is not in the page yet "
+      "(BOB approved an older commit, which does not cover plant/page-1.md)" and r["todo"].endswith("`km approve plant/page-0.md --by BOB`."),
+      f"A7: one approver, one page the same and one changed: the line names the page the approval does not cover ({r['line']})")
+fresh_car = lambda p: p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
+                                                          "state": "APPROVED", "submittedAt": "2031-03-06T11:00:00Z", "commit": {"oid": p["headRefOid"]}})
+r = row("ALI", 132, mutate(132, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), fresh_car(p))))
+check(r["todo"].endswith("It runs `km approve plant/page-0.md --by CAR`.") and "does not cover" not in r["line"],
+      f"A7: a page two owners approved goes to the approval of the head first, and the older one is not asked again ({r['todo']})")
+r = row("ALI", 129, mutate(129, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), fresh_car(p))))
+check("does not cover" not in r["line"] and "approve again" not in r["todo"],
+      f"A7: an older approval of a page another approval covers asks nobody again ({r['line']})")
+r = row("ALI", 107, mutate(107, lambda p, s, n: s["docs"][n][0].update(path="plant/a b;c.md")))
+check(r["todo"].endswith("It runs `km approve 'plant/a b;c.md' --by BOB`."), f"A7: a path in the command is quoted for the shell ({r['todo']})")
 owned = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["ALI"]), s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["BOB"]})))
 check(row("ALI", 107, owned)["todo"].endswith("It runs `km approve plant/page-1.md --by BOB`."), "A7 names only the open page the approver owns")
 nomap = lambda s, n: d.build(s, "alice", {}, [], own_pages=False)["turn"]
@@ -433,7 +519,7 @@ def aged(ages: dict) -> dict:
     return x
 old = aged({103: "2031-02-01T09:00:00Z", 101: "2031-03-10T09:00:00Z", 115: "2031-01-01T09:00:00Z", 114: "2031-01-01T09:00:00Z",
             117: "2031-02-01T09:00:00Z", 126: "2031-02-15T09:00:00Z", 119: "2031-01-01T09:00:00Z"})
-check([r["number"] for r in page("ALI", old)["turn"]] == [114, 115, 119, 103, 102, 104, 105, 106, 107, 109, 110, 116, 118, 120, 121, 122, 123, 125, 127, 128, 129, 131, 101],
+check([r["number"] for r in page("ALI", old)["turn"]] == [114, 115, 119, 103, 102, 104, 105, 106, 107, 109, 110, 116, 118, 120, 121, 122, 123, 125, 127, 128, 129, 131, 132, 101],
       "your turn: someone waiting for you first, then the oldest, then by number")
 check([r["number"] for r in page("ALI", old)["wait"]] == [117, 126, 108, 111, 112, 124, 130], "waiting on others: the oldest first, then by number")
 check([r["number"] for r in page("BOB", old)["turn"]] == [115, 117, 108, 124, 125, 130, 114],
@@ -468,6 +554,114 @@ d.gh_run = lambda *a, **k: (calls.append(a), Ran(files[:100]))[1]
 check(d.read_files(d.Api(), "o/brain", 1) is None, "a file list of 100 (one full page) counts as not read")
 d.gh_run = lambda *a, **k: (calls.append(a), Ran(files[:99]))[1]
 check(len(d.read_files(d.Api(), "o/brain", 1)) == 99 and "per_page=100" in calls[-1][1], "99 files are read, from one page of 100")
+d.gh_run = lambda *a, **k: (calls.append(a), Ran({"data": {"repository": {"c0": {"text": "---\ntitle: T\n---\nx\n", "isTruncated": False},
+                                                                          "c1": None, "c2": {"text": "x", "isTruncated": True}}}}))[1]
+asks = [("a" * 40, "p/0.md"), ("a" * 40, "p/1.md"), ("b" * 40, "p/0.md")]
+got = d.read_at_commits(d.Api(), "o", "brain", asks)
+check(got == {asks[0]: "---\ntitle: T\n---\nx\n", asks[1]: None} and 'c0:object(expression:"' + "a" * 40 + ':p/0.md")' in calls[-1][3],
+      f"a page at an approval's commit: its text, None where the commit has no such file, left out where truncated ({got})")
+d.gh_run = lambda *a, **k: None
+check(d.read_at_commits(d.Api(), "o", "brain", asks) == {}, "... and nothing where the read failed: the comparison is unknown, never equal")
+api = d.Api()
+d.gh_run = lambda *a, **k: Ran({"data": {"repository": {}}})
+d.read_at_commits(api, "o", "brain", [("a" * 40, f"p/{i}.md") for i in range(d.BLOB_BATCH * d.MAX_REVIEW_BATCHES + 1)])
+check(api.count == d.MAX_REVIEW_BATCHES == 5, f"the pages at older approvals' commits take at most {d.MAX_REVIEW_BATCHES} requests ({api.count})")
+asked = d.review_asks([p for p in SNAP["prs"] if p["number"] in (107, 129, 132, 127)], {int(k): v for k, v in SNAP["docs"].items()}, d.People(PEOPLE))
+check(asked == [(f"{9129:040x}", "plant/page-0.md"), (f"{9132:040x}", "plant/page-0.md")],
+      f"only approvals of an older commit, on pages in review at level human, are compared ({asked})")
+outsiders = copy.deepcopy(next(p for p in SNAP["prs"] if p["number"] == 132))
+outsiders["latestReviews"]["nodes"] = [{"author": {"__typename": "User", "login": f"out{i}"}, "authorAssociation": "NONE", "state": "APPROVED",
+                                        "commit": {"oid": f"{i:040x}"}} for i in range(1, 30)] + \
+    [{"author": {"__typename": "Bot", "login": "x[bot]"}, "state": "APPROVED", "commit": {"oid": "f" * 40}}]
+check(d.review_asks([outsiders], {132: SNAP["docs"]["132"]}, d.People(PEOPLE)) == [] == d.review_asks([outsiders], {132: SNAP["docs"]["132"]}, d.People({})),
+      "approvals A7 does not count (outsiders, a bot) ask for no page at their commit: they cannot push a counted one out")
+# collect reads the page at the older approval's commit and keeps its digest in the snapshot
+PAGE = "---\ntype: note\ntitle: T\naudience: internal\napproval: human\nowner: BOB\nstatus: review\n---\nbody\n"
+pr132 = copy.deepcopy(next(p for p in SNAP["prs"] if p["number"] == 132))
+real = d.read_prs, d.read_files, d.read_blobs, d.local_pages
+d.local_pages = lambda: []
+d.read_prs = lambda api, o, n: ({"defaultBranchRef": {"name": "main", "target": {"oid": "0" * 40}}}, [pr132], False)
+d.read_files = lambda api, repo, n: [{"filename": "plant/page-0.md", "previous_filename": None, "status": "modified", "sha": "e" * 40}]
+d.read_blobs = lambda api, o, n, shas: {"e" * 40: PAGE}
+for at_review, want in ((PAGE.replace("status: review", "status: review\nreviewed_by: x\ntags: [a]"), "--by BOB"),
+                        (PAGE.replace("body", "body 2"), "approve again"),
+                        (PAGE.replace("owner: BOB\nstatus: review", "owner: ALI\nstatus: draft"), "approve again"),
+                        (PAGE.replace("owner: BOB", "owner: ALI"), "approve again"),
+                        (PAGE.replace("status: review", "status: draft"), "approve again"),
+                        (PAGE.replace("approval: human", "approval: ai"), "approve again"),
+                        ("---\ntitle: &a [*a]\n---\nbody\n", "/km pr 132")):
+    d.gh_run = lambda *a, **k: Ran({"data": {"repository": {"c0": {"text": at_review, "isTruncated": False}}}}) if "c0:object" in " ".join(a) else None
+    live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+    live["today"] = SNAP["today"]
+    r = next(x for x in d.build(live, "ALI", PEOPLE, [])["turn"] if x["number"] == 132)
+    kept = [] if "&a" in at_review else [f"{9132:040x}:plant/page-0.md"]       # a page with an alias at that commit is not read
+    check(list(live["review_pages"]) == kept and want in r["todo"] and d.snapshot_problem(live) == "",
+          f"a live read compares the page at the approval's commit with the head: {want} ({r['todo']})")
+# an alias bomb (nested YAML aliases, 10 references a level) expands without end when a field is turned
+# into text, which raises nothing and no alarm interrupts: refused before parsing, checked in a child
+# process with a 20 s timeout
+import subprocess  # noqa: E402
+BOMB = "---\ntype: note\ntitle: T\nx0: &a0 [y]\n" + "".join(f"x{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]\n" for i in range(1, 12)) + \
+    "owner: *a11\nstatus: review\n---\nbody\n"
+probe = ("import json, sys; from km import dashboard as d; b, p = json.load(sys.stdin); "
+         "print(json.dumps([d.safe_facts(b), d.page_then(b), d.has_alias(b), d.has_alias(p), d.has_alias(\"---\\na: '*b'\\n---\\n*x* body\\n\")]))")
+try:
+    out = subprocess.run([sys.executable, "-c", probe], input=json.dumps([BOMB, PAGE]), capture_output=True, text=True, timeout=20)
+    got = json.loads(out.stdout or "null") or out.stderr[-300:]
+except subprocess.TimeoutExpired:
+    got = "hang"
+check(got == [None, {}, True, False, False] and len(BOMB) < 1000,
+      f"a frontmatter with a YAML alias from a pull request is not read, at once; a '*' in a string or the body is no alias ({got})")
+# the guard scans the very block the parsers read: a frontmatter that closes on "---x" (common._FM ends the
+# block at the first "\n---"), or one with a BOM and CRLF line ends, cannot slip an alias past it
+for what, v in (("closed by ---x", BOMB.replace("\n---\nbody", "\n---x\nbody")), ("a BOM and CRLF", "\ufeff" + BOMB.replace("\n", "\r\n")),
+                ("closed by --- and trailing blanks", BOMB.replace("\n---\nbody", "\n---  \nbody"))):
+    try:
+        out = subprocess.run([sys.executable, "-c", "import json, sys; from km import dashboard as d; print(json.dumps(d.safe_facts(sys.stdin.read())))"],
+                             input=v, capture_output=True, text=True, timeout=20, encoding="utf-8")
+        got = json.loads(out.stdout or '"none"')
+    except subprocess.TimeoutExpired:
+        got = "hang"
+    check(got is None, f"an alias bomb in a frontmatter {what} is refused too ({got})")
+# a deep nesting costs at most MAX_DEPTH levels of the scan: 60 KB of nested brackets (under MAX_BLOCK)
+# is refused at once; a block past MAX_BLOCK is refused unread
+import time  # noqa: E402
+for what, v, limit in (("60 KB of nested brackets", "---\ntitle: " + "[" * 30000 + "]" * 30000 + "\n---\nbody\n", 2.0),
+                       ("a block past MAX_BLOCK", "---\ntitle: T\nnote: " + "x" * (d.MAX_BLOCK + 10) + "\n---\nbody\n", 2.0),
+                       ("MAX_DEPTH + 1 levels, the mapping counted", "---\ntitle: " + "[" * 20 + "]" * 20 + "\n---\nbody\n", 2.0)):
+    t0 = time.monotonic()
+    try:
+        out = subprocess.run([sys.executable, "-c", "import json, sys; from km import dashboard as d; print(json.dumps(d.safe_facts(sys.stdin.read())))"],
+                             input=v, capture_output=True, text=True, timeout=30, encoding="utf-8")
+        got = json.loads(out.stdout or '"none"')
+    except subprocess.TimeoutExpired:
+        got = "hang"
+    took = time.monotonic() - t0
+    check(got is None and took < limit, f"{what} in a frontmatter from a pull request is not read, at once ({got}, {took:.2f} s)")
+check(d.safe_facts("---\ntitle: " + "[" * 19 + "]" * 19 + "\n---\nbody\n") is not None and d.safe_facts(PAGE)["read"],
+      "a nesting of MAX_DEPTH levels and a plain page are still read")
+# a crafted frontmatter in any pull request marks that page not read; it never stops the run
+d.read_files = lambda api, repo, n: [{"filename": f"plant/page-{i}.md", "previous_filename": None, "status": "modified", "sha": f"{i:040x}"}
+                                     for i in range(3)]
+d.read_blobs = lambda api, o, n, shas: {f"{0:040x}": "---\ntitle: &a [*a]\nevidence: &b {k: *b}\n---\nbody\n",
+                                        f"{1:040x}": "---\ntitle: " + "[" * 3000 + "]" * 3000 + "\n---\nbody\n", f"{2:040x}": PAGE}
+d.gh_run = lambda *a, **k: None
+live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+got = [(x["path"], x["read"]) for x in live["docs"]["132"]]
+r = next(x for x in d.build(live, "ALI", PEOPLE, [])["turn"] if x["number"] == 132)
+check(got == [("plant/page-0.md", False), ("plant/page-1.md", False), ("plant/page-2.md", True)]
+      and any("could not be read, marked not checked: #132 plant/page-0.md, #132 plant/page-1.md" in x for x in live["notes"]) and "pages not checked" in r["notes"]
+      and d.render(d.build(live, "ALI", PEOPLE, []), "brain"),
+      f"a self-referencing alias or a frontmatter nested too deeply: that page not read (a note says so), the page still written ({got})")
+many = copy.deepcopy(pr132)
+many["latestReviews"]["nodes"] = [{"author": {"__typename": "User", "login": f"m{i}"}, "authorAssociation": "MEMBER", "state": "APPROVED",
+                                   "commit": {"oid": f"{i:040x}"}} for i in range(1, 6)]
+d.read_prs = lambda api, o, n: ({"defaultBranchRef": {"name": "main", "target": {"oid": "0" * 40}}}, [many], False)
+d.read_files = lambda api, repo, n: [{"filename": f"plant/p{i}.md", "previous_filename": None, "status": "modified", "sha": "e" * 40} for i in range(41)]
+d.read_blobs = lambda api, o, n, shas: {"e" * 40: PAGE}
+live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+check(any("only 200 of 205 were compared (A7)" in x for x in live["notes"]), f"A7: a cut of the pages at older approvals' commits is named ({live['notes']})")
+d.read_prs, d.read_files, d.read_blobs, d.local_pages = real
 d.gh_run = real_gh
 
 # --- rule A: a requested reviewer who answered after the last push ----------------------------------
@@ -846,7 +1040,10 @@ SHAPES = [(("files", "101"), [1, "x", [1], [{"filename": 1}], [{"filename": "a",
           (("pages",), [[1], ["x"]], "pages is not a list of objects"),
           (("default_oid",), [5, [], {}], "default_oid or local_commit is not a string"),
           (("local_commit",), [5, True], "default_oid or local_commit is not a string"),
-          (("maintainers_kind",), ["both", "", "Logins"], "maintainers_kind is neither initials nor logins")]
+          (("maintainers_kind",), ["both", "", "Logins"], "maintainers_kind is neither initials nor logins"),
+          (("review_pages",), [[], "x", 1], "review_pages is not dict"),
+          (("review_pages", "a:b"), [1, [], {"owners": "BOB"}, {"digest": 1}, {"level": []}], "review_pages of a:b is not a page"),
+          (("docs", "107", 0, "digest"), [1, []], "docs of #107 is not a list of docs")]
 for path, values, why in SHAPES:
     for v in values:
         s = copy.deepcopy(SNAP)
