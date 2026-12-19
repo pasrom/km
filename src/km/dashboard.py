@@ -710,7 +710,8 @@ def merge_matches(f: dict) -> list[dict]:
                      f"Look at {f['controls'][0] if f['controls'] else 'the changed files'}, then Approve and run.", f["run_url"] or url))
     if ready_to_merge(f):
         m.append(sig("M1", "Ready to merge", "Merge (rebase) after a last look: open change requests, unsigned human pages "
-                     "and pushes after the label are checked neither here nor by `km ready`.", url))
+                     "and a push after the label that moved the `Last reviewed:` line along are checked neither here "
+                     "nor by `km ready` (a push that left the line behind drops this row).", url))
     elif mergeable(f):
         m.append(sig("M3", "Labelled ready by its author, a bot or an app",
                      f"Run `km ready {f['repo']} {f['number']}`; merge (rebase) only if it says the label counts.", url))
@@ -1255,8 +1256,9 @@ Your turn (others): R1 your review is requested  R2 your review comments got an 
   R3 it changes a page you own  M1 ready to merge (maintainer; the km:ready label applied last by a
   person other than the author; one who applied it through an app counts as that person, as GitHub's
   label event does not name the app, and `km ready` judges that stricter; a last look before the
-  merge: open change requests, unsigned human pages and pushes after the label are checked neither
-  here nor by `km ready`, which accepts another person's label as it stands)  M2 the check waits for approval  M3 as M1, but the label was set by
+  merge: open change requests, unsigned human pages and a push after the label that moved the
+  'Last reviewed:' line along are checked neither here nor by `km ready`, which accepts another
+  person's label as it stands; a push that left the line behind drops M1)  M2 the check waits for approval  M3 as M1, but the label was set by
   the author, a bot or an app: `km ready` decides, which reads the levels this page does not
 Waiting on others: W1 a review is requested (overdue after 5 days; counted from the later of the
   request and the last push)  W2 labelled ready, waits for the merge  W3 the check waits for a maintainer

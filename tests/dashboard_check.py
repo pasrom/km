@@ -216,8 +216,11 @@ check(rid("BOB", 103, mutate(103, lambda p, s, n: p["reviewThreads"]["nodes"][0]
       "W4 gives way to R2 once the author answered")
 label_by_bob = mutate(111, lambda p, s, n: s["docs"][n][0].update(level="human"))
 check(rid("DAV", 111, label_by_bob) == "M1", "a label another person applied counts whatever the levels")
-check(row("DAV", 111)["todo"] == "Merge (rebase) after a last look: open change requests, unsigned human pages and pushes "
-      "after the label are checked neither here nor by `km ready`.", "M1 asks for a last look: neither this row nor km ready checks these")
+check(row("DAV", 111)["todo"] == "Merge (rebase) after a last look: open change requests, unsigned human pages and a push "
+      "after the label that moved the `Last reviewed:` line along are checked neither here nor by `km ready` (a push that "
+      "left the line behind drops this row).", "M1 asks for a last look: neither this row nor km ready checks these")
+check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(headRefOid="9" * 40))) != "M1",
+      "M1: a push after the label that left the Last reviewed: line behind drops the row, as its todo says")
 
 # --- km:ready set by the author, a bot or an app: km ready decides, never "Ready to merge" -------------
 def self_label(fn):
