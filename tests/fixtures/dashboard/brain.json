@@ -1557,6 +1557,10 @@
     "nodes": [
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-12T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -1975,6 +1979,10 @@
     "nodes": [
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "carol"
+      },
       "createdAt": "2031-03-08T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -2257,6 +2265,10 @@
     "nodes": [
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-01T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -2682,6 +2694,10 @@
     "nodes": [
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-02T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -2777,6 +2793,10 @@
     "nodes": [
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-02T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -2873,6 +2893,10 @@
     "nodes": [
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-02T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -2881,6 +2905,10 @@
      },
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-09T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -3444,6 +3472,10 @@
     "nodes": [
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-02T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",
@@ -3452,6 +3484,10 @@
      },
      {
       "__typename": "ReviewRequestedEvent",
+      "actor": {
+       "__typename": "User",
+       "login": "alice"
+      },
       "createdAt": "2031-03-09T08:00:00Z",
       "requestedReviewer": {
        "__typename": "User",

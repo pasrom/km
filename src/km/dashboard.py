@@ -117,7 +117,7 @@ query($owner:String!,$name:String!,$page:Int!,$cursor:String){
         timelineItems(last:40,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT,REVIEW_REQUESTED_EVENT,LABELED_EVENT,UNLABELED_EVENT]){
           nodes{__typename
             ... on HeadRefForcePushedEvent{createdAt actor{__typename login}}
-            ... on ReviewRequestedEvent{createdAt requestedReviewer{__typename ... on User{login}}}
+            ... on ReviewRequestedEvent{createdAt actor{__typename login} requestedReviewer{__typename ... on User{login}}}
             ... on LabeledEvent{createdAt label{name} actor{__typename login}}
             ... on UnlabeledEvent{createdAt label{name} actor{__typename login}}}}
       }
@@ -483,13 +483,15 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     timeline = nodes("timelineItems")
     requested = sorted({who(str((r.get("requestedReviewer") or {}).get("login") or
                                 ("team:" + str((r.get("requestedReviewer") or {}).get("slug") or "")))) for r in nodes("reviewRequests")})
-    req_events = {}
+    req_events, asked_events = {}, set()     # req_events: the last request to each reviewer that counts (by_person)
     for e in timeline:
         if e.get("__typename") == "ReviewRequestedEvent" and (lg := (e.get("requestedReviewer") or {}).get("login")):
-            req_events[who(lg)] = max(filter(None, [req_events.get(who(lg)), t(e.get("createdAt"))]), default=None)
+            asked_events.add(who(lg))
+            if by_person(e, author, who):
+                req_events[who(lg)] = max(filter(None, [req_events.get(who(lg)), t(e.get("createdAt"))]), default=None)
     reviews = nodes("reviews")
     reviewers = {who(login(r)) for r in reviews if not is_bot(r)}
-    asked = sorted((set(requested) | set(req_events) | reviewers) - {author, ""})
+    asked = sorted((set(requested) | asked_events | reviewers) - {author, ""})
     latest = nodes("latestReviews")
     head = str(pr.get("headRefOid") or "")
     approved, approved_stale, approved_other = approvals(latest, login(pr), who, head)
@@ -545,6 +547,18 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
             "last_push": last_push.isoformat() if last_push else None, "answered": answered,
             "pages_unread": any(not x.get("read", True) for x in live_docs), "overlap_unread": overlap is None,
             "commenters": commenters, "failed_check_url": failed, "run_url": run_url, "owners": owners}
+
+
+def by_person(event: dict, author: str, who: People) -> bool:
+    """Whether a review request counts as asking again (rule A, the A3 exception, W1's days): made by the
+    author or by a person in the people map, never by a bot, an app or another login. An event saved
+    without its actor (an older snapshot) counts, as it did then."""
+    if "actor" not in event:
+        return True
+    a = event.get("actor")
+    if not isinstance(a, dict) or not a.get("login") or is_bot(event):
+        return False
+    return who(a["login"]) == author or who.initials(a["login"]) is not None
 
 
 def persons(owners) -> list[str]:
@@ -1301,7 +1315,8 @@ Waiting on others: W1 a review is requested (overdue after 5 days; counted from 
   request and the last push)  W2 labelled ready, waits for the merge  W3 the check waits for a maintainer
   W4 you commented, waits for the author  W5 your review was requested and you answered (a comment,
   review or review comment after the author's last push, last comment and the request): it waits
-  for the author, whose row says so (A4) and no longer waits for you (W1)
+  for the author, whose row says so (A4) and no longer waits for you (W1); a request counts only when
+  the author or a person in the people map made it, never a bot, an app or a login the map lacks
 Your pages (owner), against the local date of the run that read the data: D1 review_by passed
   D2 review_by within 30 days  D3 status review  D5 status draft  (D4, a page naming a merged pull
   request as open, is not implemented)
