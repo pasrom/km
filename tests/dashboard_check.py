@@ -117,6 +117,29 @@ def ci(conclusion):
         p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0]["conclusion"] = conclusion
     return fn
 
+def second_job(conclusion):     # one more check run of the ci workflow next to the succeeded one
+    def fn(p, s, n):
+        nodes = p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]
+        nodes.append({**nodes[0], "name": "other", "conclusion": conclusion})
+    return fn
+
+
+for concl, want, sid in (("CANCELLED", ("none", "cancelled"), "A9"), ("STALE", ("none", "cancelled"), "A9"),
+                         ("ACTION_REQUIRED", ("waiting", ""), "W3")):
+    for how, fn in (("alone", ci(concl)), ("next to a success", second_job(concl))):
+        s = mutate(107, lambda p, s, n: (p["latestReviews"]["nodes"].clear(), fn(p, s, n)))
+        f = d.facts(next(p for p in s["prs"] if p["number"] == 107), s, d.People(PEOPLE))
+        check((f["ci"], f["ci_none_reason"]) == want, f"ci: a {concl} check {how} is {want}, never a pass ({f['ci']}, {f['ci_none_reason']})")
+        s111 = mutate(111, fn)
+        check(rid("DAV", 111, s111) != "M1" and rid("ALI", 111, s111) != "W2", f"... and no Ready to merge with a {concl} check {how}")
+s = mutate(110, lambda p, s, n: s["runs"].update({n: [{"name": "ci", "status": "completed", "conclusion": "cancelled", "url": "https://github.com/o/brain/actions/runs/110"}]}))
+r = row("ALI", 110, s)
+check(r["id"] == "A9" and r["line"] == "The check was cancelled: no result for your last push" and r["todo"] == "Re-run the check, or push again.",
+      f"A9: a cancelled ci run says so and asks for a re-run ({r['line']})")
+r = row("ALI", 107, mutate(107, lambda p, s, n: (p["latestReviews"]["nodes"].clear(), ci("ACTION_REQUIRED")(p, s, n))))
+check(r["id"] == "W3" and r["line"] == "The check waits for a maintainer's approval", f"a ci check waiting for approval: W3 ({r['id']})")
+check(rid("DAV", 112, mutate(112, lambda p, s, n: None)) == "M2" and rid("DAV", 107, mutate(107, ci("ACTION_REQUIRED"))) == "M2",
+      "... and M2 for the maintainer")
 gone("ALI", 101, "A1", lambda p, s, n: p.update(mergeable="MERGEABLE"), "the conflict")
 gone("ALI", 101, "A1", lambda p, s, n: s["overlap"].update({n: []}), "a page both sides changed")
 gone("ALI", 102, "A2", ci("SUCCESS"), "a failed ci check")
