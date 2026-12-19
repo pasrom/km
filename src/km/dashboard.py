@@ -3,7 +3,7 @@
 A static HTML page per person with three groups: "Your turn" (open pull requests where the next step
 is the viewer's), "Waiting on others" (the viewer's pull requests where it is someone else's) and
 "Your pages" (docs the viewer owns on the local checkout: review overdue or due, still in review or
-draft). Every line is the result of a fixed rule over data from `gh` and from the brain's frontmatter;
+draft, or calling a merged or closed pull request open). Every line is the result of a fixed rule over data from `gh` and from the brain's frontmatter;
 no language model, so the same data gives the same page.
 
 Identity: GitHub knows logins, frontmatter knows initials. The optional `people:` map in
@@ -40,7 +40,8 @@ Data, all reads, each loop with a fixed upper bound and no `--paginate` or polli
   - per conflicting pull request its merge base (one compare each, at most MAX_COMPARES), and in GraphQL
     batches the blob ids of its files (but the generated `_index.md`) at the merge base and on the
     default branch: a file both changed is a conflict in content, none means only the index conflicts;
-  - the docs of the local checkout (no request).
+  - the docs of the local checkout (no request), and the state of the pull requests they call open
+    (D4): GraphQL batches of MENTION_BATCH numbers, at most MAX_MENTIONS.
 A failed read marks the affected rows "not checked"; it never drops them, and a page whose frontmatter
 cannot be read (one with a YAML alias or nested too deeply, or one that makes the parser fail) is a page not read, with a note. MAX_REQUESTS caps a run.
 The footer shows the time of the data and the number of requests.
@@ -94,6 +95,8 @@ MAX_BLOB_BATCHES = 10
 MAX_REVIEW_BATCHES = 5    # pages at the commit of an older approval, BLOB_BATCH a batch
 MAX_RUNS = 30             # workflow-run lookups
 MAX_COMPARES = 30         # overlap lookups for conflicting pull requests
+MAX_MENTIONS = 100        # D4: pull requests that pages call open, looked up per run (MENTION_BATCH a request)
+MENTION_BATCH = 50
 MAX_REQUESTS = 300        # hard cap per run, whatever the loops above add up to
 TIMEOUT = 60
 CI_WORKFLOW = "ci"
@@ -148,14 +151,16 @@ class Api:
         self.count, self.limit, self.capped = 0, limit, False
         self._lock = threading.Lock()
 
-    def __call__(self, *args: str, cost: int = 1):
+    def __call__(self, *args: str, cost: int = 1, partial: bool = False):
+        """The JSON answer, or None. PARTIAL: also the JSON a failed call printed (a GraphQL answer with
+        errors for some aliases and data for the rest)."""
         with self._lock:
             if self.count + cost > self.limit:
                 self.capped = True
                 return None
             self.count += cost
         res = gh_run(*args, timeout=TIMEOUT)
-        if res is None or res.returncode:
+        if res is None or (res.returncode and not partial):
             return None
         try:
             return json.loads(res.stdout.decode("utf-8", errors="replace") or "null")
@@ -420,6 +425,16 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
         overlap[p["number"]] = None if not mb or fl is None or any(k not in changed for k in keys) else \
             sorted({path for k, path in ((k, k[1]) for k in keys) if changed[k]})
 
+    pages = local_pages()
+    open_numbers = {p["number"] for p in open_prs}
+    named = sorted({n for pg in pages if pg.get("owners") for n in pg["open_mentions"]} - open_numbers)
+    mentions = {n: "OPEN" for n in sorted({n for pg in pages for n in pg["open_mentions"]} & open_numbers)}
+    if named[MAX_MENTIONS:]:
+        notes.append(f"pages call {len(named)} pull requests open: only the first {MAX_MENTIONS} were looked up (D4)")
+    mentions |= read_states(api, owner, name, named[:MAX_MENTIONS]) if named else {}
+    if unread := [n for n in named[:MAX_MENTIONS] if n not in mentions]:
+        notes.append(f"whether {plural(len(unread), 'pull request')} that pages call open still are could not be read (D4)")
+
     maintainers = SCHEMA.get("maintainers")
     if not isinstance(maintainers, list):
         got = api("api", f"repos/{repo}/actions/variables/KM_MAINTAINERS")
@@ -435,7 +450,7 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
             "overlap": {str(k): v for k, v in overlap.items()}, "review_pages": review_pages,
             "maintainers": sorted(map(str, maintainers)),
             "maintainers_kind": "initials" if isinstance(SCHEMA.get("maintainers"), list) else "logins",
-            "pages": local_pages(), "local_commit": git("rev-parse", "-q", "--verify", "HEAD", cwd=root).stdout.strip(),
+            "pages": pages, "mentions": {str(k): v for k, v in sorted(mentions.items())}, "local_commit": git("rev-parse", "-q", "--verify", "HEAD", cwd=root).stdout.strip(),
             "requests": api.count, "notes": notes}
 
 
@@ -445,13 +460,65 @@ def local_pages() -> list[dict]:
     for rel in sorted(tracked_md()):
         if not is_article(rel):
             continue
-        fm = split_frontmatter(read(rel))[0]
+        fm, _, body = split_frontmatter(read(rel))
         if not isinstance(fm, dict) or not fm:
             continue
         due = review_due(fm)
         out.append({"path": rel, "status": fm.get("status"), "owners": owners_of(fm), "signoff": approval_level(fm),
                     "review_by": due.isoformat() if due else None,
-                    "title": str(fm.get("title") or ""), "ticket": ticket_text(fm.get("ticket"))})
+                    "title": str(fm.get("title") or ""), "ticket": ticket_text(fm.get("ticket")),
+                    "open_mentions": [] if fm.get("status") in ("superseded", "obsolete") else open_mentions(body)})
+    return out
+
+
+# D4: a pull request a page calls open: "#12 open", "PR #12 is still open", "#12 (open)", "#12 noch offen",
+# "open PR #12", "offene PR #12", in any case, on one line, also inside emphasis (** or _), where the clause ends after "open" (a
+# punctuation mark, the line's end, or and/but/since/for/yet/still and their German words). Not
+# "owner/repo#12", "issue #12", a URL's "#12", a link's text, "#12 open questions", "to open PR #12",
+# "please open PR #12", "then-open PR #12"; nothing in code (inline, fenced, indented by four spaces
+# after a blank line), struck through (~~) or an HTML comment. A heuristic: the page's owner judges the row.
+_H = r"[^\S\n]"
+_EM = r"[*_]{0,3}"     # emphasis marks (not ~~, a struck-through mention is no claim) around the number or "open": **PR #12 is still open**, _#12 open_
+_END = rf"(?={_EM}{_H}*(?:[.,;:!?)\]]|$)|{_EM}{_H}+(?:and|und|but|aber|since|seit|for|für|yet|still|noch)\b)"
+MENTION = re.compile(
+    rf"(?<![^\W_])(?<!\w_)(?<![/#&-])(?<!issue )(?:(?:PR|pull request){_H}*)?#(\d{{1,7}})(?![^\W_]){_EM}(?:{_H}+(?:is|ist|still|noch|now|jetzt|weiterhin)\b)*"
+    rf"{_H}*\(?{_H}*{_EM}(?:open|offen)(?![^\W_]){_END}"
+    rf"|(?<![^\W_])(?<!\w_)(?<!-)(?<!to )(?<!please )(?<!bitte )(?:open|offen(?:e[nrs]?)?){_H}+(?:PR|pull request){_H}*#(\d{{1,7}})(?![^\W_])",
+    re.IGNORECASE | re.MULTILINE)
+CODE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)"     # a fence, indented or never closed
+                  r"|<!--.*?(?:-->|\Z)"                                            # an HTML comment
+                  r"|(?:(?<=\n\n)|\A)(?:(?: {4}|\t)[^\n]*(?:\n|\Z))+"               # an indented block after a blank line
+                  r"|``[^\n]*?``|`[^`\n]*`"                                         # inline code, also with double backticks
+                  r"|~~[^\n]*?~~"                                                   # struck through: no longer claimed
+                  r"|\[[^\]\n]*\]\([^)\n]*\)", re.MULTILINE | re.DOTALL)           # a link: its text may name another repository
+
+
+def open_mentions(body: str) -> list[int]:
+    """The pull request numbers BODY calls open (MENTION), outside code, comments and links, at most 20."""
+    nums = {int(a or b) for a, b in MENTION.findall(CODE.sub(" ", body or ""))}
+    return sorted(n for n in nums if n > 0)[:20]
+
+
+def read_states(api: Api, owner: str, name: str, numbers: list[int]) -> dict:
+    """{number: OPEN | MERGED | CLOSED, or None for an issue or a number that does not exist (NOT_FOUND)};
+    a number that could not be read is left out, also one whose alias failed for another reason. A number
+    GitHub does not know fails its alias only (partial)."""
+    out = {}
+    for i in range(0, len(numbers), MENTION_BATCH):
+        batch = numbers[i:i + MENTION_BATCH]
+        parts = " ".join(f"n{n}:issueOrPullRequest(number:{n}){{__typename ... on PullRequest{{state}}}}" for n in batch)
+        q = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{parts}}}}}"
+        got = api("api", "graphql", "-f", f"query={q}", "-f", f"owner={owner}", "-f", f"name={name}", partial=True)
+        r = ((got or {}).get("data") or {}).get("repository") if isinstance(got, dict) else None
+        if not isinstance(r, dict):
+            continue
+        # an alias GitHub failed for another reason than an unknown number (a timeout, a rate limit) is not read
+        failed = {str(e["path"][-1]) for e in got.get("errors") or [] if isinstance(e, dict) and e.get("type") != "NOT_FOUND"
+                  and isinstance(e.get("path"), list) and e["path"]}
+        for n in batch:
+            if f"n{n}" in r and f"n{n}" not in failed:
+                x = r[f"n{n}"]
+                out[n] = x.get("state") if isinstance(x, dict) and x.get("__typename") == "PullRequest" else None
     return out
 
 
@@ -972,9 +1039,10 @@ def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
             "age_days": days(now, f["created"]), "also": [x["line"] for x in m[1:4]], "notes": notes}
 
 
-def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str) -> list[dict]:
-    """D1, D2, D3 and D5. D4 (a page that calls a pull request open which was merged) is not implemented:
-    it needs the state of every pull request a page names, which the page does not read."""
+def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str, mentions: dict | None = None) -> list[dict]:
+    """D1, D2, D3 and D5, one of them per page; and D4 beside it: the page calls a pull request open
+    (MENTION) that MENTIONS (the states looked up, by number) has as merged or closed. A number not
+    looked up, an issue or an unknown number raises no D4."""
     rows = []
     for p in pages:
         if v not in persons(p.get("owners")):
@@ -997,6 +1065,11 @@ def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str)
         elif p.get("status") == "draft":
             rows.append({**base, "id": "D5", "line": "Still a draft", "todo": "Finish it and set it to review in a PR, or retire it.",
                          "sort": (3, "", p["path"])})
+        gone = [(n, st) for n in p.get("open_mentions") or [] if (st := (mentions or {}).get(str(n))) in ("MERGED", "CLOSED")]
+        if gone:
+            rows.append({**base, "id": "D4", "line": "Calls " + ", ".join(f"#{n}" for n, _ in gone) + " open, but "
+                         + ", ".join(f"#{n} was {st.lower()}" for n, st in gone),
+                         "todo": "Update the page in a PR: say what became of the pull request.", "sort": (1, "", p["path"], "D4")})
     rows.sort(key=lambda r: r.pop("sort"))
     return rows
 
@@ -1013,7 +1086,7 @@ def run_day(snap: dict, now: dt.datetime) -> dt.date:
 SNAPSHOT_TYPES = {"repo": str, "now": str, "default_branch": str, "prs": list, "files": dict, "docs": dict, "runs": dict,
                   "overlap": dict, "notes": list, "requests": int}
 SNAPSHOT_OPTIONAL = {"sources": list, "maintainers": list, "maintainers_kind": str, "viewer_login": str, "pages": list,
-                     "today": str, "review_pages": dict}
+                     "today": str, "review_pages": dict, "mentions": dict}
 
 
 def snapshot_problem(snap) -> str:
@@ -1081,8 +1154,11 @@ def nested_problem(snap: dict) -> str:
     for k, v in (snap.get("review_pages") or {}).items():
         if v is not None and not (isinstance(v, dict) and text(v, "digest", "status", "level") and strs(v.get("owners"))):
             return f"review_pages of {k} is not a page"
+    if not text(snap.get("mentions") or {}, *(snap.get("mentions") or {})):
+        return "mentions is not a map of pull request states"
     for x in snap.get("pages") or []:
-        if not (isinstance(x.get("path"), str) and strs(x.get("owners", []), False) and text(x, "title", "ticket", "review_by")):
+        if not (isinstance(x.get("path"), str) and strs(x.get("owners", []), False) and text(x, "title", "ticket", "review_by")
+                and isinstance(x.get("open_mentions", []), list) and all(type(n) is int for n in x.get("open_mentions", []))):
             return "pages holds a page that is not one"
         try:
             x.get("review_by") and dt.date.fromisoformat(x["review_by"])
@@ -1141,7 +1217,8 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
             chips = (["conflict"] if f["conflict"] else []) + (["check failed"] if f["ci"] == "fail" else [])
             drafts.append({"origin": "km", "number": f["number"], "title": f["title"], "link": f["url"],
                            "age_days": days(now, f["created"]), "also": chips})
-    pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"]) if own_pages else []
+    pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"],
+                      snap.get("mentions")) if own_pages else []
     for r in pages:
         r["tickets"] = tickets(r.pop("ticket", ""))
     taken, parsed = set(), []
@@ -1507,8 +1584,12 @@ Waiting on others: W1 a review is requested (overdue after 5 days; counted from 
   for the author, whose row says so (A4) and no longer waits for you (W1); a request counts only when
   the author or a person in the people map made it, never a bot, an app or a login the map lacks
 Your pages (owner), against the local date of the run that read the data: D1 review_by passed
-  D2 review_by within 30 days  D3 status review  D5 status draft  (D4, a page naming a merged pull
-  request as open, is not implemented)
+  D2 review_by within 30 days  D3 status review  D5 status draft; and beside any of them D4 the page
+  calls a pull request of this repository open that was merged or closed ("#12 open", "PR #12 is still
+  open", "#12 (open)", "#12 noch offen", "open PR #12", "offene PR #12", on one line, also inside
+  emphasis ("**PR #12 is still open**", "_#12 open_", "**#12** is open"), the clause ending after "open"; not "owner/repo#12", "issue #12", a link's text, "#12 open questions", "to open PR
+  #12", code, struck-through text or an HTML comment; not on a superseded or obsolete page or one without an owner; an
+  issue, an unknown number or one not looked up raises nothing; at most 100 numbers a run)
 From <source>: rows from a file another tool wrote (km reads, runs nothing), one section per source,
   sorted by km (group turn/waiting/info, oldest first, id); not checked, incomplete or stale is shown;
   `for` as {"login": ...} or {"initials": ...}, a bare string is a login first; a login the people map

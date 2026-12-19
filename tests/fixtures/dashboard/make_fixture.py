@@ -121,6 +121,6 @@ pages = [
 snap = {"repo": "o/brain", "now": NOW, "today": "2031-03-14", "default_branch": "main", "prs": P, "files": FILES, "docs": D, "runs": R, "overlap": O,
         "review_pages": {f"{H(9129)}:plant/page-0.md": {**THEN, "digest": "0badc0de0badc0de"},  # #129 changed, #132 the same
                          f"{H(9132)}:plant/page-0.md": THEN},
-        "maintainers": ["DAV"], "maintainers_kind": "initials", "pages": pages, "local_commit": H(7), "requests": 12, "notes": [], "viewer_login": "alice",
+        "maintainers": ["DAV"], "maintainers_kind": "initials", "pages": pages, "mentions": {}, "local_commit": H(7), "requests": 12, "notes": [], "viewer_login": "alice",
         "people": {"alice": "ALI", "bob": "BOB", "carol": "CAR", "dave": "DAV"}}
 json.dump(snap, open(sys.argv[1], "w"), indent=1, sort_keys=True)

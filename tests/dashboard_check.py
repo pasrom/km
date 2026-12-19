@@ -661,6 +661,13 @@ d.read_files = lambda api, repo, n: [{"filename": f"plant/p{i}.md", "previous_fi
 d.read_blobs = lambda api, o, n, shas: {"e" * 40: PAGE}
 live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
 check(any("only 200 of 205 were compared (A7)" in x for x in live["notes"]), f"A7: a cut of the pages at older approvals' commits is named ({live['notes']})")
+d.local_pages = lambda: [{"path": f"plant/m{j}.md", "owners": ["BOB"], "open_mentions": list(range(1000 + 20 * j, 1020 + 20 * j))} for j in range(6)]
+calls.clear()
+d.gh_run = lambda *a, **k: (calls.append(a), None)[1]
+live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+asked = [x for x in calls if "issueOrPullRequest" in " ".join(x)]
+check(len(asked) == 2 and "n1099:" in asked[-1][3] and "n1100:" not in " ".join(asked[-1]) and any("only the first 100 were looked up" in x for x in live["notes"]),
+      f"D4: 120 numbers: the first 100 are looked up in two requests, a note names the cut ({len(asked)})")
 d.read_prs, d.read_files, d.read_blobs, d.local_pages = real
 d.gh_run = real_gh
 
@@ -758,6 +765,54 @@ odd = copy.deepcopy(SNAP)
 odd["default_branch"] = "feat/a b#1"
 check(next(r for r in page("BOB", odd)["pages"] if r["path"] == "plant/overdue.md")["link"]
       == "https://github.com/o/brain/blob/feat/a%20b%231/plant/overdue.md", "the branch in a page link is URL-encoded, its slash kept")
+
+# D4: a page that calls a pull request open which was merged or closed
+for body, want in (("PR #12 open", [12]), ("#12 is still open.", [12]), ("pull request #12 (open)", [12]), ("#12 noch offen", [12]),
+                   ("#12 ist offen", [12]), ("Open PR #12 waits", [12]), ("offene PR #12", [12]), ("#3 open, #4 OPEN", [3, 4]),
+                   ("#12 opened the topic", []), ("#12 is not open", []), ("#12 offene Punkte", []), ("o/other#12 open", []),
+                   ("https://x.example/page#12 open", []), ("see `#12 open`", []), ("```\n#12 open\n```\n", []),
+                   ("&#12 open", []), ("##12 open", []), ("#0 open", []),
+                   ("[#12 open](https://github.com/o/other/pull/12)", []), ("see #12\n\nOpen items follow", []), ("see #12\n## Open", []), ("see #12\n\nOpen. Next", []), ("the valve is open\nPR #12 fixed it", []),
+                   ("- item\n\n  ```\n  #12 open\n  ```\n", []), ("```\n#12 open\n", []), ("text\n\n    #12 open\n", []),
+                   ("``#12 open``", []), ("<!-- #12 open -->", []), ("#12 open questions", []), ("## #12 open points", []),
+                   ("PR #12 open-sources the parser", []), ("to open PR #12 in the browser", []), ("please open PR #12 again", []),
+                   ("the then-open PR #12 was merged", []), ("PR #12 (open until May, then merged)", []), ("Step #3 open the valve", []),
+                   ("issue #12 open", []), ("#12 open and waiting", [12]), ("PR #12 is open since Monday", [12]),
+                   ("- PR #12 open\n", [12]), ("| #12 | open |", []), ("#12 open: waits for CAR", [12]),
+                   ("**PR #12 is still open**", [12]), ("_#12 open_", [12]), ("**#12** is open", [12]), ("*#12 open*.", [12]),
+                   ("~~#12 open~~", []), ("~~PR #12 is still open~~", []), ("~~open PR #12~~", []), ("~~#12 open~~.", []), ("~~#12 open.~~", []), ("~~PR #12 open, waits~~", []), ("~~PR #12 open~~ merged", []), ("__PR #12 noch offen__ seit Montag", [12]), ("_open PR #12_", [12]),
+                   ("**#12 open questions**", []), ("foo_#12 open", []), ("#12 opener", []), ("#12x open", []), ("open PR #12x", [])):
+    check(d.open_mentions(body) == want, f"D4 pattern: {body!r} -> {want} ({d.open_mentions(body)})")
+def d4(snap):
+    return [(r["id"], r["line"]) for r in page("BOB", snap)["pages"] if r["path"] == "plant/soon.md"]
+ment = copy.deepcopy(SNAP)
+ment["pages"][1]["open_mentions"] = [131, 140, 141, 142, 143]
+ment["mentions"] = {"131": "OPEN", "140": "MERGED", "141": "CLOSED", "142": None}
+check(d4(ment) == [("D4", "Calls #140, #141 open, but #140 was merged, #141 was closed"), ("D2", "Review due on 2031-04-02")],
+      f"D4: a merged and a closed pull request the page calls open, beside the page's other row; open, issue and unread raise nothing ({d4(ment)})")
+check(next(r for r in page("BOB", ment)["pages"] if r["id"] == "D4")["todo"] == "Update the page in a PR: say what became of the pull request.",
+      "D4 asks for an update in a PR")
+check([x["id"] for x in page("ALI", ment)["pages"]] == [x["id"] for x in page("ALI")["pages"]], "D4 is only on the page owner's list")
+old_snap = copy.deepcopy(ment)
+del old_snap["mentions"]
+check(d4(old_snap) == [("D2", "Review due on 2031-04-02")], "a snapshot without the looked-up states raises no D4")
+check([(x["id"], x["path"]) for x in page("BOB", ment)["pages"]][:3] == [("D1", "plant/overdue.md"), ("D3", "plant/in-review-ai.md"),
+                                                                       ("D3", "plant/in-review-human.md")], "D4 sorts among the pages in review")
+class Partial:
+    returncode, stdout = 1, json.dumps({"data": {"repository": {"n7": {"__typename": "PullRequest", "state": "MERGED"}, "n8": None,
+                                                                 "n9": {"__typename": "Issue"}, "n11": None}},
+                                "errors": [{"type": "NOT_FOUND", "path": ["repository", "n8"], "message": "x"},
+                                           {"type": "SERVICE_UNAVAILABLE", "path": ["repository", "n11"], "message": "y"}]}).encode()
+calls.clear()
+d.gh_run = lambda *a, **k: (calls.append(a), Partial())[1]
+check(d.read_states(d.Api(), "o", "brain", [7, 8, 9, 10, 11]) == {7: "MERGED", 8: None, 9: None},
+      "D4 states: an unknown number fails only its alias; an issue is no pull request; an alias failed otherwise is not read (a note names it)")
+check(len(calls) == 1 and "n7:issueOrPullRequest(number:7)" in calls[0][3], "... in one request")
+api = d.Api()
+d.gh_run = lambda *a, **k: None
+check(d.read_states(api, "o", "brain", list(range(1, d.MAX_MENTIONS + 1))) == {} and api.count == d.MAX_MENTIONS // d.MENTION_BATCH == 2,
+      "D4 states: a failed read is no state; 100 numbers take two requests")
+d.gh_run = real_gh
 
 stale = copy.deepcopy(SNAP)
 stale["default_oid"] = "f" * 40
@@ -1043,7 +1098,10 @@ SHAPES = [(("files", "101"), [1, "x", [1], [{"filename": 1}], [{"filename": "a",
           (("maintainers_kind",), ["both", "", "Logins"], "maintainers_kind is neither initials nor logins"),
           (("review_pages",), [[], "x", 1], "review_pages is not dict"),
           (("review_pages", "a:b"), [1, [], {"owners": "BOB"}, {"digest": 1}, {"level": []}], "review_pages of a:b is not a page"),
-          (("docs", "107", 0, "digest"), [1, []], "docs of #107 is not a list of docs")]
+          (("docs", "107", 0, "digest"), [1, []], "docs of #107 is not a list of docs"),
+          (("mentions",), [[], "x"], "mentions is not dict"),
+          (("mentions", "12"), [1, []], "mentions is not a map of pull request states"),
+          (("pages", 0, "open_mentions"), ["x", ["12"], [True]], "pages holds a page that is not one")]
 for path, values, why in SHAPES:
     for v in values:
         s = copy.deepcopy(SNAP)
