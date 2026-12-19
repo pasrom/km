@@ -182,6 +182,11 @@ out=$(cd "$T/brain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/drop"
 ! grep -q "tracker" "$T/fake/calls" && ok "a rows file adds no request" || no "rows file requests"
 kmpy -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("maintainers_kind") != "logins")' "$T/saved.json" \
   && ok "without maintainers: in the schema, a live run saves its maintainers as logins (KM_MAINTAINERS)" || no "maintainers_kind of a live run"
+git init -q "$T/mbrain" && git -C "$T/mbrain" remote add origin https://github.com/o/brain.git
+printf 'maintainers: [DAV]\n' > "$T/mbrain/schema.local.yaml"
+out=$(cd "$T/mbrain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/mdrop" --save "$T/msaved.json" 2>&1); code=$?
+[ "$code" = 0 ] && kmpy -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit((s.get("maintainers_kind"), s.get("maintainers")) != ("initials", ["DAV"]))' "$T/msaved.json" \
+  && ok "with maintainers: in the schema, a live run saves them as initials" || { echo "$out"; no "maintainers_kind initials of a live run ($code)"; }
 rm "$T/brain/.git/km-dashboard-rows/tracker.json"
 out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$T/saved.json" --out "$T/drop2" 2>&1); code=$?
 [ "$code" = 0 ] && grep -q "ABC-2 waits for your answer" "$T/drop2/ALI.html" && cmp -s "$T/drop/ALI.html" "$T/drop2/ALI.html" \
