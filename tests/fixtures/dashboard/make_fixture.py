@@ -36,8 +36,10 @@ def pr(n, author, title, *, draft=False, mergeable="MERGEABLE", labels=("km:need
             "timelineItems": {"nodes": list(timeline)}}
 def req_event(who, at, by="alice"): return {"__typename": "ReviewRequestedEvent", "createdAt": at, "actor": u(by), "requestedReviewer": u(who)}
 def label_event(who, at, bot=False): return {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": "km:ready"}, "actor": u(who, bot)}
-AI = {"level": "ai", "signed": False, "status": "review", "owners": ["ALI"], "read": True}
-HUM = {"level": "human", "signed": False, "status": "review", "owners": ["ALI"], "read": True}
+DIGEST = "c0ffee00c0ffee00"      # the content digest of every page at the head
+THEN = {"digest": DIGEST, "status": "review", "owners": ["BOB"], "level": "human"}   # a page at an older approval's commit
+AI = {"level": "ai", "signed": False, "status": "review", "owners": ["ALI"], "read": True, "digest": DIGEST}
+HUM = {"level": "human", "signed": False, "status": "review", "owners": ["ALI"], "read": True, "digest": DIGEST}
 def docs(*ds): return [{"path": f"plant/page-{i}.md", **d} for i, d in enumerate(ds)]
 def files(ds, extra=()): return [{"filename": d["path"], "previous_filename": None, "status": "modified", "sha": H(1000 + i)} for i, d in enumerate(ds)] + \
     [{"filename": "plant/_index.md", "previous_filename": None, "status": "modified", "sha": H(999)}] + \
@@ -97,6 +99,9 @@ add(pr(128, "alice", "Initials-like login", latest=[("car", "APPROVED", "2031-03
 # A7: bob's approval is of an older commit; the author pushed after it
 add(pr(129, "alice", "Approved before the push", latest=[("bob", "APPROVED", "2031-03-04T10:00:00Z", "MEMBER", H(9129))],
        reviews=[("bob", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-05T10:00:00Z"), ds=({**HUM, "owners": ["BOB"]},))  # A7 stale
+# A7: bob's approval is of an older commit, but the page's content there is the same as at the head
+add(pr(132, "alice", "Approved before a bookkeeping push", latest=[("bob", "APPROVED", "2031-03-04T10:00:00Z", "MEMBER", H(9132))],
+       reviews=[("bob", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-05T10:00:00Z"), ds=({**HUM, "owners": ["BOB"]},))  # A7, --by
 # A7 over A4: bob approved the head after alice's last push and comment (the usual case), so A4 fires too
 add(pr(131, "alice", "Approved after the last push", latest=[("bob", "APPROVED", "2031-03-04T10:00:00Z")],
        reviews=[("bob", "APPROVED", "2031-03-04T10:00:00Z")], committed="2031-03-03T10:00:00Z"), ds=({**HUM, "owners": ["BOB"]},))  # A7 leads, A4 chip
@@ -114,6 +119,8 @@ pages = [
     {"path": "plant/alices.md", "status": "accepted", "owners": ["ALI"], "signoff": "human", "review_by": "2031-03-01", "title": "Not bob's"},
 ]
 snap = {"repo": "o/brain", "now": NOW, "today": "2031-03-14", "default_branch": "main", "prs": P, "files": FILES, "docs": D, "runs": R, "overlap": O,
+        "review_pages": {f"{H(9129)}:plant/page-0.md": {**THEN, "digest": "0badc0de0badc0de"},  # #129 changed, #132 the same
+                         f"{H(9132)}:plant/page-0.md": THEN},
         "maintainers": ["DAV"], "maintainers_kind": "initials", "pages": pages, "local_commit": H(7), "requests": 12, "notes": [], "viewer_login": "alice",
         "people": {"alice": "ALI", "bob": "BOB", "carol": "CAR", "dave": "DAV"}}
 json.dump(snap, open(sys.argv[1], "w"), indent=1, sort_keys=True)
