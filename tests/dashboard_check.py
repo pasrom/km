@@ -98,6 +98,9 @@ check(r["id"] == "A1" and "conflict kind not checked" in r["notes"] and "pages n
 check("conflict kind not checked" not in row("ALI", 101)["notes"] and "pages not checked" not in row("ALI", 101)["notes"],
       "... and only then")
 check("states:OPEN" in d.QUERY.replace(" ", ""), "only open pull requests are read: a merged one never appears")
+q = "".join(d.QUERY.split())
+check("latestReviews(first:30){nodes{author{__typename login}authorAssociation state submittedAt commit{oid}}}".replace(" ", "") in q.replace(" ", ""),
+      "the query reads the commit of each latest review (A7 tells the current head from an older commit by it)")
 check('"--paginate"' not in Path(d.__file__).read_text(encoding="utf-8"), "no --paginate in any call")
 s = mutate(108, lambda p, s, n: p.update(mergeable="UNKNOWN"))
 check("merge state not checked" in row("ALI", 108, s)["notes"] and any("had not yet computed" in x for x in page("ALI", s)["notes"]),
@@ -182,6 +185,13 @@ both = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"].append(
 r = row("ALI", 107, both)
 check(r["todo"].endswith("--by BOB`.") and "(@mallory approved too, not in the people map: no sign-off)" in r["line"],
       "a mapped and an unmapped approval: --by the mapped initials, the other named as @login")
+mixed = mutate(107, lambda p, s, n: (s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["CAR"]}),
+                                     p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
+                                                                          "state": "APPROVED", "submittedAt": "2031-03-02T11:00:00Z", "commit": {"oid": "9" * 40}})))
+r = row("ALI", 107, mixed)
+check(r["line"] == "BOB approved the current head; the sign-off is not in the page yet (CAR approved an older commit)"
+      and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
+      f"A7: a fresh and an older approval, each on a page its approver owns: --by only for the fresh one, the older named in the line ({r})")
 owned = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["ALI"]), s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["BOB"]})))
 check(row("ALI", 107, owned)["todo"].endswith("It runs `km approve plant/page-1.md --by BOB`."), "A7 names only the open page the approver owns")
 nomap = lambda s, n: d.build(s, "alice", {}, [], own_pages=False)["turn"]
