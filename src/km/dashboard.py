@@ -11,8 +11,9 @@ schema.local.yaml (login -> initials) joins them; without it the page is for the
 in as, with `--as INITIALS` (or the git config `km.initials`) for the "Your pages" group, and other
 people are shown by login. Every rule compares and every row names a person by the initials the map
 gives their login, else as @login, with or without a map: a login never reads or counts as someone's
-initials, and a viewer known by login only owns no pages. Logins compare in any case, as on GitHub (a
-login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
+initials, and a viewer known by login only owns no pages. Initials never start with `@` or `team:`:
+schema.local.yaml, `--as` and `km.initials` refuse them, and a page `owner: "@zed"` names nobody. Logins
+compare in any case, as on GitHub (a login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
 viewer with those initials; without it, the repository variable KM_MAINTAINERS (logins): only the
 person the map makes of such a login, or the signed-in login itself in any case. An approval on GitHub
 (A7) counts only from a login in the people map; without a map, one from an owner, member or
@@ -65,7 +66,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from km import dashboard_rows as rows_src
-from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, is_ai_approver, is_article, owners_of,
+from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, is_ai_approver, is_article, not_initials, owners_of,
                        people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md)
 from km.paths import git, git_path
 from km.ready import GHOST, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
@@ -525,7 +526,7 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     ready_counts, ready_why = label_counts(pr, labels)
     failed = next((c.get("detailsUrl") for c in ci_checks(pr) if c.get("conclusion") in FAILED), None)
     run_url = next((r.get("url") for r in snap["runs"].get(n) or [] if r.get("name") == CI_WORKFLOW), None)
-    owners = sorted({o for d in live_docs for o in d.get("owners") or []})
+    owners = sorted({o for d in live_docs for o in persons(d.get("owners"))})
     return {"number": pr["number"], "title": str(pr.get("title") or ""), "url": str(pr.get("url") or ""), "repo": snap["repo"],
             "author": author, "draft": bool(pr.get("isDraft")), "created": pr.get("createdAt"),
             "base_is_default": pr.get("baseRefName") == snap.get("default_branch"),
@@ -533,7 +534,7 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
             "conflict_pages": conflict_pages, "ci": ci, "ci_none_reason": reason if ci == "none" else "",
             "controls": controls, "human_open": human_open, "requested": requested, "asked": asked,
             "approved_by_reviewer": approved, "approved_stale": approved_stale, "approved_not_counted": approved_other,
-            "doc_owners": {d["path"]: list(d.get("owners") or []) for d in live_docs},
+            "doc_owners": {d["path"]: persons(d.get("owners")) for d in live_docs},
             "human_in_review": sorted(d["path"] for d in live_docs if d["level"] == "human" and not d["signed"] and d.get("status") == "review"), "changes_requested": changes, "threads": threads,
             "threads_open": open_threads, "last_author_activity": last_author.isoformat() if last_author else None,
             "new_from_others": [{"who": w, "at": a.isoformat(), "url": u} for a, w, u in news],
@@ -542,6 +543,12 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
             "last_push": last_push.isoformat() if last_push else None, "answered": answered,
             "pages_unread": any(not x.get("read", True) for x in live_docs), "overlap_unread": overlap is None,
             "commenters": commenters, "failed_check_url": failed, "run_url": run_url, "owners": owners}
+
+
+def persons(owners) -> list[str]:
+    """A page's owners as the rules match them: initials only. An `owner` that starts with `@` or `team:`
+    (not_initials) names nobody, so a viewer known by login (`@login`) never owns a page."""
+    return [o for o in owners or [] if not not_initials(o)]
 
 
 def label_counts(pr, labels) -> tuple[bool, str]:
@@ -772,7 +779,7 @@ def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str)
     it needs the state of every pull request a page names, which the page does not read."""
     rows = []
     for p in pages:
-        if v not in p.get("owners", []):
+        if v not in persons(p.get("owners")):
             continue
         due = dt.date.fromisoformat(p["review_by"]) if p.get("review_by") else None
         link = f"https://github.com/{repo}/blob/{urllib.parse.quote(branch)}/{urllib.parse.quote(p['path'])}"
@@ -1167,6 +1174,8 @@ def main() -> int:
     if a.as_ and people and a.as_ not in people.values():
         ap.error(f"--as {a.as_}: not in the people map of schema.local.yaml")
     initials = a.as_ or git("config", "--get", "km.initials", cwd=root).stdout.strip()
+    if initials and not_initials(initials):
+        ap.error(f"{'--as' if a.as_ else 'git config km.initials'} {initials}: initials never start with @ or team:")
     if a.all and not people:
         ap.error("--all needs the people map (people: in schema.local.yaml)")
     # where CI is set, a job may run on what a pull request brought: no rows files are read there
@@ -1285,9 +1294,11 @@ From <source>: rows from a file another tool wrote (km reads, runs nothing), one
   sorted by km (group turn/waiting/info, oldest first, id); not checked, incomplete or stale is shown;
   `for` as {"login": ...} or {"initials": ...}, a bare string is a login first; a login the people map
   lacks is no one's initials (counted as unknown), and initials are no viewer's known by login only;
-  none where CI is set
-Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option or
-  --as, a snapshot that cannot be read or lacks the shapes --save writes), 3 GitHub could not be read
+  "@login" is that login, {"initials": "@..."} and "team:..." name nobody; none where CI is set
+Initials never start with @ or team: (schema.local.yaml, --as and km.initials refuse them; a page
+  owner "@zed" owns nothing)
+Exit: 0 the page was written, 1 a broken schema.local.yaml, 2 a usage error (an unknown option, --as or
+  km.initials, a snapshot that cannot be read or lacks the shapes --save writes), 3 GitHub could not be read
   (who is signed in, or the open pull requests): no page; a traceback is a bug in km
 """
 

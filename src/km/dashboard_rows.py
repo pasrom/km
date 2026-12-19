@@ -16,7 +16,9 @@ as a login first (case-insensitively, through the people map) and else taken as 
 login and initials could be the same letters, the object form says which is meant. A {"login": ...}
 the people map lacks names nobody's initials: it is counted as unknown, and shows only on the page of
 that login when no initials are known for it. A viewer known by login only has no initials, so an
-{"initials": ...} row is never on their page, whatever the letters of their login.
+{"initials": ...} row is never on their page, whatever the letters of their login. Initials never start
+with `@` or `team:` (km dashboard's names for a login and a team): "@login", bare or as a login, is that
+login in any case, and {"initials": "@..."} or "team:..." names nobody (counted as unknown).
 """
 from __future__ import annotations
 
@@ -217,8 +219,14 @@ def for_viewer(sources: list[dict], viewer: str, who, known: set[str] | None, no
 
 def person_of(r: dict, who, viewer_login: str | None) -> str | None:
     """Whom a row's `for` names: initials, "@" + VIEWER_LOGIN for that login (GitHub logins compare
-    case-insensitively), or None for a login the people map lacks (never the login taken as initials)."""
+    case-insensitively), or None for a login the people map lacks (never the login taken as initials).
+    Initials never start with `@` or `team:`: a `for` of "@login" (bare or as login) is that login, and
+    {"initials": "@..."} or any "team:..." names nobody."""
     kind, name = r.get("for_kind"), r["for"]
+    if name.startswith("team:") or (kind == "initials" and name.startswith("@")):
+        return None
+    if name.startswith("@"):
+        kind, name = "login", name[1:]
     if kind == "initials":
         return name
     if mapped := who.initials(name):

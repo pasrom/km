@@ -242,6 +242,15 @@ out=$(cd "$T/team" && km dashboard --as XYZ --snapshot "$FIX" --out "$T/none" 2>
 [ "$code" = 2 ] && out_has "not in the people map" && ! [ -e "$T/none" ] && ok "--as with initials the map lacks is refused" || { echo "$out"; no "--as unknown ($code)"; }
 out=$(cd "$T/team" && km validate 2>&1); code=$?
 [ "$code" = 0 ] && ok "km validate accepts a people map" || { echo "$out"; no "validate good map ($code)"; }
+out=$(cd "$T/brain" && km dashboard --as @zed --snapshot "$FIX" --out "$T/atz" 2>&1); code=$?
+[ "$code" = 2 ] && out_has "initials never start with @ or team:" && ! [ -e "$T/atz" ] && ok "--as @zed is refused: initials never start with @" || { echo "$out"; no "--as @zed ($code)"; }
+out=$(cd "$T/brain" && git config km.initials team:ops && km dashboard --snapshot "$FIX" --out "$T/atz" 2>&1); code=$?
+git -C "$T/brain" config --unset km.initials
+[ "$code" = 2 ] && out_has "git config km.initials team:ops" && ! [ -e "$T/atz" ] && ok "... and so is km.initials team:ops" || { echo "$out"; no "km.initials team:ops ($code)"; }
+printf 'people:\n  zed: "@bob"\n' > "$T/atpeople.yaml"
+out=$(cd "$T/team" && cp schema.local.yaml schema.keep && cp "$T/atpeople.yaml" schema.local.yaml && km validate 2>&1); code=$?
+(cd "$T/team" && mv schema.keep schema.local.yaml)
+[ "$code" != 0 ] && out_has "never start with @ or team:" && ok "km validate refuses initials @bob in the people map" || { echo "$out"; no "validate @ initials ($code)"; }
 printf 'people: [alice]\n' > "$T/team/schema.local.yaml"
 out=$(cd "$T/team" && km validate 2>&1); code=$?
 [ "$code" != 0 ] && out_has "people must map" && ok "km validate refuses a people map that is no mapping" || { echo "$out"; no "validate bad map ($code)"; }
