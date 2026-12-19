@@ -86,6 +86,7 @@ NUDGE_DAYS = 5            # W1: after this many days the wait is marked overdue
 DUE_SOON_DAYS = 30        # D2
 READY = "km:ready"
 FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE"}
+NO_RESULT = {"CANCELLED", "STALE"}     # a ci check that ran to no result: no pass, no failure
 NOT_CHECKED = "not checked"
 GITHUB_UNREAD = 3        # the exit code when GitHub could not be read; 2 is argparse's, for usage errors
 ROWS_DIR = "km-dashboard-rows"   # the drop folder for rows files, in the git directory (never tracked)
@@ -376,19 +377,27 @@ def ci_checks(pr: dict) -> list:
 
 
 def ci_state(pr: dict, runs: list | None) -> tuple[str, str]:
-    """(fail | pass | running | waiting | none | not checked, reason when none)."""
+    """(fail | pass | running | waiting | none | not checked, reason when none). A check that waits for
+    a maintainer's approval is waiting, a cancelled or stale one is no result (reason cancelled): neither
+    is a pass, whatever another job of the workflow concluded."""
     checks = ci_checks(pr)
     if any(c.get("conclusion") in FAILED for c in checks):
         return "fail", ""
     if checks:
         if any(c.get("conclusion") is None for c in checks):
             return "running", ""
+        if any(c.get("conclusion") == "ACTION_REQUIRED" for c in checks):
+            return "waiting", ""
+        if any(c.get("conclusion") in NO_RESULT for c in checks):
+            return "none", "cancelled"
         return ("pass", "") if any(c.get("conclusion") == "SUCCESS" for c in checks) else ("none", "unknown")
     if runs is None:
         return NOT_CHECKED, ""
     ci = [r for r in runs if r.get("name") == CI_WORKFLOW]
     if any("action_required" in (r.get("conclusion") or "", r.get("status") or "") for r in ci):
         return "waiting", ""
+    if any(str(r.get("conclusion") or "").upper() in NO_RESULT for r in ci):
+        return "none", "cancelled"
     return "none", "no-record" if not runs else ""
 
 
@@ -617,11 +626,14 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
         m.append(sig("A8", "Update your branch (only the generated index conflicts)",
                      "Ask Claude `/km sync` and accept the rebase; for the index take the default branch's file, then `km gen-index`.", url))
     if f["ci"] == "none" and f["conflict"] is False:
+        line = "No check result for your last push"
         if f["ci_none_reason"] == "control-file":
             todo = f"A maintainer must start the check: this PR changes {f['controls'][0]}."
+        elif f["ci_none_reason"] == "cancelled":
+            line, todo = "The check was cancelled: no result for your last push", "Re-run the check, or push again."
         else:
             todo = "Push again, or close and reopen the PR, to start the check."
-        m.append(sig("A9", "No check result for your last push", todo, url + "/checks"))
+        m.append(sig("A9", line, todo, url + "/checks"))
     if READY in f["labels"] and f["ci"] == "pass" and f["conflict"] is False and f["prepared"]:
         m.append(sig("W2", "Ready: waits for the maintainer's merge" if f["ready_counts"] else
                      "Labelled ready: waits for the maintainer, `km ready` decides", "", url))
@@ -1251,7 +1263,8 @@ Your turn (author, first match wins, later matches are chips; drafts raise nothi
   since it names the next step)  A4 a requested reviewer answered, or a comment from someone else,
   since your last push  A5 not prepared (no km: label or the 'Last reviewed:' line is not the head)
   A6 pages need a person's sign-off and nobody was asked  [W1]  A8 only the generated index
-  conflicts  A9 no check result for the head (reason: no-record, conflict, control-file, unknown)
+  conflicts  A9 no check result for the head (reason: no-record, conflict, control-file, cancelled,
+  unknown; a check that waits for approval is W3, never a pass)
 Your turn (others): R1 your review is requested  R2 your review comments got an answer
   R3 it changes a page you own  M1 ready to merge (maintainer; the km:ready label applied last by a
   person other than the author; one who applied it through an app counts as that person, as GitHub's
