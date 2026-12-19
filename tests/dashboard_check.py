@@ -742,6 +742,16 @@ ini_doc = variant(rows=[{"id": "i", "for": {"initials": "DAV"}, "group": "turn",
 for people, what in ((PEOPLE, "with a people map"), ({}, "no people map")):
     got = [r["line"] for r in d.build(with_rows(ini_doc), "dav" if people else "Dav", people, [], own_pages=False, known=None)["sources"][0]["rows"]]
     check(got == ["bare DAV"], f"{what}: a viewer known by login only never gets an {{\"initials\": ...}} row, a bare string is their login ({got})")
+at_doc = variant(rows=[{"id": "b", "for": "@Dav", "group": "turn", "line": "bare @Dav", "since": "2031-03-10"},
+                       {"id": "l", "for": {"login": "@dav"}, "group": "turn", "line": "login @dav", "since": "2031-03-10"},
+                       {"id": "m", "for": "@Dave", "group": "turn", "line": "bare @Dave", "since": "2031-03-10"},
+                       {"id": "i", "for": {"initials": "@dav"}, "group": "turn", "line": "initials @dav", "since": "2031-03-10"},
+                       {"id": "t", "for": "team:ops", "group": "turn", "line": "team", "since": "2031-03-10"}])
+got = [r["line"] for r in d.build(with_rows(at_doc), "dav", {}, [], own_pages=False, known=None)["sources"][0]["rows"]]
+check(got == ["bare @Dav", "login @dav"], f"a for of @login (bare or as login) is that login, in any case ({got})")
+at_src = d.build(with_rows(at_doc), "DAV", PEOPLE, [], known=KNOWN)["sources"][0]
+check([r["line"] for r in at_src["rows"]] == ["bare @Dave"] and at_src["unknown"] == 4,
+      f"... a mapped @login is its person; @initials and team: name nobody, counted as unknown ({[r['line'] for r in at_src['rows']]}, {at_src['unknown']})")
 j = json.dumps(d.build(with_rows(GOOD), "BOB", PEOPLE, [], known=KNOWN), sort_keys=True)
 check('"origin": "source:tracker"' in j and '"origin": "km"' in j, "--json tags every row with its origin")
 check(not d.build(SNAP, "BOB", PEOPLE, [])["sources"], "a snapshot without sources has none")
@@ -870,6 +880,20 @@ check(m_cli(maintainers=["dave"]) == M_ALL, "a snapshot without the kind, no mai
 check(people_problem({}, None) is None and people_problem({"alice": "ALI"}, ["ALI"]) is None, "a people map and maintainers list pass")
 check(people_problem(["alice"], None) is not None and people_problem({"alice": 7}, None) is not None, "a people map that is no mapping of strings fails")
 check(people_problem(None, "ALI") is not None, "maintainers must be a list")
+for people, maint, what in (({"zed": "@bob"}, None, "people initials @bob"), ({"a": "team:x"}, None, "people initials team:x"),
+                            ({}, ["@dav"], "a maintainer @dav"), ({}, ["team:ops"], "a maintainer team:ops")):
+    check((people_problem(people, maint) or "").startswith("initials in people and maintainers never start with @ or team:"),
+          f"initials that read as a login or a team are refused: {what}")
+check(people_problem({"zed": "Z@"}, ["Z@"]) is None, "... only at the start")
+# frontmatter `owner: "@zed"` or `team:x` names nobody: not the viewer known by login zed, not --as @zed
+at_owner = mutate(114, lambda p, s, n: s["docs"][n][0].update(owners=["@zed", "team:ops"]))
+for v, people in (("zed", NO_MAP), ("zed", PEOPLE), ("ops", NO_MAP)):
+    check(not any(x["id"] == "R3" for x in d.build(at_owner, v, people, [], own_pages=False)["turn"]),
+          f"an owner @zed or team:ops owns nothing for the login {v} ({'map' if people else 'no map'})")
+check(rid("BOB", 114, mutate(114, lambda p, s, n: s["docs"][n][0].update(owners=["@zed", "BOB"]))) == "R3", "... and the initials beside them still do")
+at_page = copy.deepcopy(SNAP)
+at_page["pages"][0]["owners"] = ["@zed"]
+check(not any(r["path"] == "plant/overdue.md" for r in d.build(at_page, "@zed", PEOPLE, [])["pages"]), "a page owned by @zed is no one's page")
 
 print(f"dashboard_check: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

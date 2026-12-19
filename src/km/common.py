@@ -238,9 +238,16 @@ def owners_problem() -> str | None:
             f'such as "NO"), or left out for no roster, got {roster!r}')
 
 
+def not_initials(v: str) -> bool:
+    """Whether V can never be initials: km dashboard names a login a people map lacks `@login` and a team
+    `team:slug`, so initials never start with either."""
+    return v.startswith(("@", "team:"))
+
+
 def people_problem(people=None, maintainers=None) -> str | None:
     """Why the `people` map (GitHub login -> initials, for km dashboard) or the `maintainers` list
-    (initials) is unusable, or None (also when unset). Defaults: the brain's schema."""
+    (initials) is unusable, or None (also when unset). Initials never start with `@` or `team:`
+    (not_initials). Defaults: the brain's schema."""
     people = SCHEMA.get("people") if people is None else people
     maintainers = SCHEMA.get("maintainers") if maintainers is None else maintainers
     ok = lambda v: isinstance(v, str) and v and v == v.strip()
@@ -248,6 +255,8 @@ def people_problem(people=None, maintainers=None) -> str | None:
         return f"people must map GitHub logins to initials (strings, quote one YAML reads otherwise), got {people!r}"
     if maintainers is not None and not (isinstance(maintainers, list) and all(ok(m) for m in maintainers)):
         return f"maintainers must be a list of initials, got {maintainers!r}"
+    if bad := [v for v in [*(people or {}).values(), *(maintainers or [])] if not_initials(v)]:
+        return f"initials in people and maintainers never start with @ or team: (that is how km dashboard names a login or a team), got {bad[0]!r}"
     return None
 
 
