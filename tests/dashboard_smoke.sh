@@ -251,6 +251,16 @@ printf 'people:\n  zed: "@bob"\n' > "$T/atpeople.yaml"
 out=$(cd "$T/team" && cp schema.local.yaml schema.keep && cp "$T/atpeople.yaml" schema.local.yaml && km validate 2>&1); code=$?
 (cd "$T/team" && mv schema.keep schema.local.yaml)
 [ "$code" != 0 ] && out_has "never start with @ or team:" && ok "km validate refuses initials @bob in the people map" || { echo "$out"; no "validate @ initials ($code)"; }
+git init -q "$T/ini" && printf 'people:\n  bob: BOB\n  carol: CAR\n' > "$T/ini/schema.local.yaml" && git -C "$T/ini" config km.initials BOB
+out=$(cd "$T/ini" && km dashboard --snapshot "$FIX" --json 2>&1); code=$?
+[ "$code" = 0 ] && kmpy -c 'import json, sys; p = json.loads(sys.argv[1])
+sys.exit(not (p["viewer"] == "alice" and not p["own_pages"] and not p["pages"]
+              and any("km.initials BOB are the initials the people map gives bob, not alice" in n for n in p["notes"])))' "$out" \
+  && ok "km.initials that the people map gives another login: no merge, the page is for the login, a note says why" || { echo "$out" | head -5; no "km.initials of another person ($code)"; }
+git -C "$T/ini" config km.initials ALI
+out=$(cd "$T/ini" && km dashboard --snapshot "$FIX" --json 2>&1)
+kmpy -c 'import json, sys; p = json.loads(sys.argv[1]); sys.exit(not (p["viewer"] == "ALI" and p["own_pages"]))' "$out" \
+  && ok "... and km.initials nobody else has still name the viewer" || no "km.initials of nobody else"
 printf 'people: [alice]\n' > "$T/team/schema.local.yaml"
 out=$(cd "$T/team" && km validate 2>&1); code=$?
 [ "$code" != 0 ] && out_has "people must map" && ok "km validate refuses a people map that is no mapping" || { echo "$out"; no "validate bad map ($code)"; }
