@@ -9,7 +9,8 @@ no language model, so the same data gives the same page.
 Identity: GitHub knows logins, frontmatter knows initials. The optional `people:` map in
 schema.local.yaml (login -> initials) joins them; without it the page is for the login `gh` is signed
 in as, with `--as INITIALS` (or the git config `km.initials`) for the "Your pages" group, and other
-people are shown by login. Every rule compares and every row names a person by the initials the map
+people are shown by login (`km.initials` the map gives another login make no one of two people: the
+page is then for the signed-in login only, with a note). Every rule compares and every row names a person by the initials the map
 gives their login, else as @login, with or without a map: a login never reads or counts as someone's
 initials, and a viewer known by login only owns no pages. Initials never start with `@` or `team:`:
 schema.local.yaml, `--as` and `km.initials` refuse them, and a page `owner: "@zed"` names nobody. Logins
@@ -1225,6 +1226,12 @@ def main() -> int:
             ap.error("the snapshot names no viewer: give --as INITIALS with a people map")
         if ini := People(people).initials(me):
             viewers = [(ini, True)]
+        elif initials and (theirs := sorted(k for k, v in people.items() if v == initials)):
+            # km.initials that the people map gives another login: two people would merge into one
+            snap = {**snap, "notes": list(snap["notes"]) + [
+                f"git config km.initials {initials} are the initials the people map gives {', '.join(theirs)}, not {me}: "
+                f"this page is for the login {me} only; add {me} to people: in schema.local.yaml, or fix km.initials"]}
+            viewers = [(me, False)]
         elif initials:
             people = {**people, me: initials}
             viewers = [(initials, True)]
