@@ -34,7 +34,7 @@ def pr(n, author, title, *, draft=False, mergeable="MERGEABLE", labels=("km:need
             "commits": {"nodes": [{"commit": {"oid": head, "committedDate": committed,
                                               "statusCheckRollup": {"contexts": {"nodes": checks}}}}]},
             "timelineItems": {"nodes": list(timeline)}}
-def req_event(who, at): return {"__typename": "ReviewRequestedEvent", "createdAt": at, "requestedReviewer": u(who)}
+def req_event(who, at, by="alice"): return {"__typename": "ReviewRequestedEvent", "createdAt": at, "actor": u(by), "requestedReviewer": u(who)}
 def label_event(who, at, bot=False): return {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": "km:ready"}, "actor": u(who, bot)}
 AI = {"level": "ai", "signed": False, "status": "review", "owners": ["ALI"], "read": True}
 HUM = {"level": "human", "signed": False, "status": "review", "owners": ["ALI"], "read": True}
@@ -66,7 +66,7 @@ add(pr(110, "alice", "Glossary", ci="NONE"), runs=[])                           
 add(pr(111, "alice", "Glossary additions", labels=("km:ready",), timeline=[label_event("bob", "2031-03-02T10:00:00Z")]))  # W2; M1 for dave
 add(pr(112, "alice", "Fork note", ci="NONE"), runs=[{"name": "ci", "status": "completed", "conclusion": "action_required", "event": "pull_request", "url": "https://github.com/o/brain/actions/runs/112"}])  # W3; M2 for dave
 add(pr(113, "bob", "Heat exchanger study", draft=True, mergeable="CONFLICTING"), overlap=[])                         # bob's draft
-add(pr(114, "carol", "Valve test record", requests=["alice"], timeline=[req_event("alice", "2031-03-08T08:00:00Z")]),
+add(pr(114, "carol", "Valve test record", requests=["alice"], timeline=[req_event("alice", "2031-03-08T08:00:00Z", "carol")]),
     ds=({**AI, "owners": ["BOB"]},))                                                                                 # R1 for alice; R3 for bob
 add(pr(115, "carol", "Level switch note", threads=[("bob", "carol", False)]))                                       # R2 for bob
 add(pr(116, "alice", "Mixed case", mergeable="CONFLICTING", threads=[("bob", "bob", False)]), ds=(HUM,), overlap=[])  # A3 + A6 + A8 chips

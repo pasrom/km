@@ -505,6 +505,29 @@ by_thread = mutate(123, lambda p, s, n: (p["comments"]["nodes"].clear(), p["revi
     {"isResolved": True, "first": {"nodes": [{"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/123#t"}]},
      "last": {"nodes": [{"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/123#t"}]}})))
 check(rid("BOB", 123, by_thread) == "W5", "a review comment answers too")
+def asked_again(actor):     # a request to bob after his comment on #123, made by ACTOR (None: no actor key, an older snapshot)
+    def fn(p, s, n):
+        e = {"__typename": "ReviewRequestedEvent", "createdAt": "2031-03-07T08:00:00Z", "requestedReviewer": {"__typename": "User", "login": "bob"}}
+        if actor != "absent":
+            e["actor"] = actor
+        p["timelineItems"]["nodes"].append(e)
+    return fn
+
+
+for actor, want, what in (({"__typename": "Bot", "login": "review-helper"}, "W5", "a bot"),
+                          ({"__typename": "Bot", "login": "some-app"}, "W5", "an app's bot account"),
+                          ({"__typename": "User", "login": "mallory"}, "W5", "a login the people map lacks"),
+                          (None, "W5", "an unknown actor (a deleted account)"),
+                          ({"__typename": "User", "login": "Alice"}, "R1", "the author"),
+                          ({"__typename": "User", "login": "carol"}, "R1", "a person in the people map"),
+                          ("absent", "R1", "nobody saved (an older snapshot: as before)")):
+    s = mutate(123, asked_again(actor))
+    check(rid("BOB", 123, s) == want and row("ALI", 123, s)["line"].startswith("BOB answered" if want == "W5" else "New comment from BOB"),
+          f"rule A: a new request after the answer, made by {what}: {'still waits on the author' if want == 'W5' else 'the reviewer turn again'} "
+          f"(BOB {rid('BOB', 123, s)}, ALI {rid('ALI', 123, s)})")
+bot_again = mutate(130, lambda p, s, n: p["timelineItems"]["nodes"][-1].update(actor={"__typename": "Bot", "login": "review-helper"}))
+check(rid("ALI", 130, bot_again) == "A3", "A3: a request after the push made by a bot is no asking again: still A3")
+check("ReviewRequestedEvent{createdAtactor{__typenamelogin}requestedReviewer" in "".join(d.QUERY.split()), "the query reads who made each review request")
 by_bot = mutate(123, lambda p, s, n: p["comments"]["nodes"][0]["author"].update(login="helper[bot]", __typename="Bot"))
 check(rid("BOB", 123, by_bot) == "R1", "a bot's comment answers nothing")
 
