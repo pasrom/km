@@ -132,7 +132,7 @@ def record_digests() -> tuple[list[str], list[str]]:
     from the doc as committed with its last `approved_at` change (a shallow clone without that commit
     takes the text as it is). Imported here, not at the top: km.common reads the schema overlay,
     which this upgrade may have just renamed."""
-    from km.common import ROOT, SERVED_STATUS, approved_digest, doc_at, git_md, is_article, set_digest, tracked_md
+    from km.common import REFUSED, ROOT, SERVED_STATUS, approved_digest, doc_at, git_md, is_article, set_digest, tracked_md
     from km.edit import load_doc
     if git_md() is None:
         return [], []                 # not a git work tree: no tracked docs to look at (tracked_md would exit)
@@ -142,7 +142,9 @@ def record_digests() -> tuple[list[str], list[str]]:
         """The digest of the doc as committed when its approved_at line last changed, or None."""
         sha = git("log", "-1", "--format=%H", "-G", "^approved_at:", "--", rel, cwd=ROOT).stdout.strip()
         then = doc_at(sha, rel) if sha else None
-        return approved_digest(*then) if then and then[0] is not None else None
+        if then and then[0] is REFUSED:
+            return "unread"           # km refused to read that version: never the same text
+        return approved_digest(*then) if then and isinstance(then[0], dict) else None
 
     done, left = [], []
     for rel in filter(is_article, tracked_md()):

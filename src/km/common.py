@@ -777,12 +777,28 @@ def frontmatter(text: str) -> dict:
     return split_frontmatter(text)[0] or {}
 
 
+class _Refused:
+    """The frontmatter of an earlier version that frontmatter_problem refused: unknown, never "none"."""
+    def __repr__(self) -> str:
+        return "REFUSED"
+
+
+REFUSED = _Refused()
+
+
 def doc_at(rev: str, rel: str) -> tuple[dict | None, str] | None:
-    """(frontmatter or None, body) of `rel` as committed in `rev`, or None where `rev` has no such file."""
+    """(frontmatter or None, body) of `rel` as committed in `rev`, or None where `rev` has no such file;
+    REFUSED in place of the frontmatter where a block is there but not read (frontmatter_problem
+    refuses it, it does not parse, holds a date YAML cannot build, or is no mapping), so a check
+    comparing with that version fails closed instead of reading it as a doc without frontmatter. A
+    doc without any block gives None."""
     then = git("show", f"{rev}:./{rel}", cwd=ROOT)
     if then.returncode:
         return None
-    fm, _, body = split_frontmatter(then.stdout.lstrip("\ufeff").replace("\r\n", "\n"))
+    text = then.stdout.lstrip("\ufeff").replace("\r\n", "\n")
+    fm, _, body = split_frontmatter(text)
+    if fm is None and _FM.match(text):
+        return REFUSED, body_of(text)
     return fm, body
 
 

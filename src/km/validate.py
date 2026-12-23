@@ -102,7 +102,7 @@ from pathlib import Path
 
 import yaml
 
-from km.common import APPROVAL_DEFAULT, APPROVAL_FIELDS, APPROVAL_LEVELS, EXEMPT, approval_default_of, approval_level, body_of, is_ai_approver, doc_at, OVERLAY, PIN, RETIRED_STATUS, ROOT, SCHEMA, approval_problem, approved_digest, colliding_keys, unquoted_scalars, as_list, brain_path, folder_of, fresh_run, known_file, pin_state, resolve_slug, submodule_prefixes, tracked_md, under, unportable_part, mount_paths, paths_by_lower, tracked_paths
+from km.common import APPROVAL_DEFAULT, APPROVAL_FIELDS, APPROVAL_LEVELS, EXEMPT, approval_default_of, approval_level, body_of, is_ai_approver, doc_at, OVERLAY, PIN, RETIRED_STATUS, ROOT, SCHEMA, approval_problem, approved_digest, colliding_keys, REFUSED, unquoted_scalars, as_list, brain_path, folder_of, fresh_run, known_file, pin_state, resolve_slug, submodule_prefixes, tracked_md, under, unportable_part, mount_paths, paths_by_lower, tracked_paths
 from km import ownership
 from km.cites import opaque as cite_opaque, problems as cite_problems, uncited
 from km.paths import git
@@ -773,8 +773,11 @@ def _digests(rev: str) -> dict[str, tuple[str, ...]]:
 
 
 def _holds(rev: str, path: str, fm: dict) -> bool:
-    """Whether `path` is served in `rev` with the approval `fm` carries."""
+    """Whether `path` is served in `rev` with the approval `fm` carries; a frontmatter km refused to read
+    there may carry it (fails closed: the doc counts as a copy)."""
     then = fm_at(rev, path)
+    if then is REFUSED:
+        return True
     return bool(then) and then.get("status") == SERVED_STATUS and all(str(then.get(k)) == str(fm.get(k)) for k in APPROVAL_FIELDS)
 
 
@@ -790,10 +793,11 @@ def same_approval(rev: str, fm: dict, rel: str) -> str | None:
 
 
 @functools.cache
-def fm_at(rev: str, rel: str) -> dict | None:
-    """The frontmatter of `rel` as committed in `rev`, or None (no such file, none, or not a mapping)."""
+def fm_at(rev: str, rel: str):
+    """The frontmatter of `rel` as committed in `rev`, REFUSED where km refused to read it (common.doc_at),
+    or None (no such file, none, or not a mapping)."""
     d = doc_at(rev, rel)
-    return d[0] if d and isinstance(d[0], dict) else None
+    return d[0] if d and (isinstance(d[0], dict) or d[0] is REFUSED) else None
 
 
 @functools.cache
@@ -845,7 +849,7 @@ def _status_commits(mb: str) -> frozenset[str]:
 
 def _statuses(mb: str, rel: str):
     """The doc's frontmatter at each commit of its history that changes a status line, newest first, read
-    lazily (unreadable ones left out)."""
+    lazily (unreadable ones left out, REFUSED where km refused to read it: its status is unknown)."""
     touched = _status_commits(mb)
     for sha, path in _history(mb, rel)[0]:
         if sha in touched and (then := fm_at(sha, path)) is not None:
@@ -862,6 +866,8 @@ def sent_back(mb: str, rel: str, now: dict) -> bool:
     only this tells them apart."""
     newer = None                                    # the frontmatter where it was served again
     for then in _statuses(mb, rel):
+        if then is REFUSED:                         # its status is unknown: no sign-off shown
+            return False
         if then.get("status") != SERVED_STATUS:
             return newer is not None and "approved_digest" in newer and all(
                 newer.get(k) == now.get(k) for k in APPROVAL_FIELDS)
@@ -875,8 +881,8 @@ def approved_in_branch(mb: str, rel: str, now: dict) -> bool:
     the one it had there, so a status flipped by hand around a copied approval is none; an approval made
     then and approved again in place after an edit counts. Hand-written approval fields are out of reach
     here, as for every sign-off check (metadata, not authentication)."""
-    then = next((v for v in _statuses(mb, rel) if v.get("status") != SERVED_STATUS), None)
-    return then is not None and any(then.get(k) != now.get(k) for k in APPROVAL_FIELDS)
+    then = next((v for v in _statuses(mb, rel) if v is REFUSED or v.get("status") != SERVED_STATUS), None)
+    return then is not None and then is not REFUSED and any(then.get(k) != now.get(k) for k in APPROVAL_FIELDS)
 
 
 def schema_at(rev: str) -> dict:
@@ -931,6 +937,11 @@ def hidden_docs(paths, then: dict) -> list[str]:
     return [p for p in paths if was_doc(p, then) and not is_doc(p)]
 
 
+def _lowered(unknown: bool) -> str:
+    return ("its frontmatter at the merge base was not read, so its approval level there counts as human, and "
+            "it is at ai now" if unknown else "the approval level was lowered from human to ai in this pull request")
+
+
 def lowered_problem(rel: str, fm: dict, body: str, old: dict | None, mb: str, default_then: str) -> str | None:
     """Why the doc `rel`, whose approval level the branch lowered from human to ai (`old`: its frontmatter
     at the merge base `mb`, where the brain's default was `default_then`), may not be merged yet, or None.
@@ -941,18 +952,26 @@ def lowered_problem(rel: str, fm: dict, body: str, old: dict | None, mb: str, de
     text, for a text the merge base's approval did not bind (a digest other than the merge base's), or
     again after `km demote` (sent_back). An approver or date edited by hand under the old digest is no
     sign-off, and an approval from before km recorded digests counts only after `km demote`. Levels see
-    the field aliases applied. Raising the level asks for nothing."""
+    the field aliases applied. Raising the level asks for nothing. A frontmatter km did not read at the
+    merge base (REFUSED) counts as level human there with an unknown status: only a sign-off the branch
+    shows after a readable commit in review (sent_back, approved_in_branch) passes."""
     now_ai = approval_level(with_aliases(fm)) == "ai"
-    if not now_ai or not isinstance(old, dict) or approval_level(with_aliases(old), default_then) != "human":
+    unknown = old is REFUSED                        # not read there: its level counts as human, its status unknown
+    if unknown:
+        old = {}
+    elif not isinstance(old, dict) or approval_level(with_aliases(old), default_then) != "human":
         return None
-    lowered = "the approval level was lowered from human to ai in this pull request"
+    if not now_ai:
+        return None
+    lowered = _lowered(unknown)
     if fm.get("status") in RETIRED_STATUS:          # else a PR that brings it back starts at level ai
         return f"{lowered}, and a retired doc takes no sign-off: keep it at human with `approval: human`"
     if (fm.get("status") == SERVED_STATUS and fm.get("approved_by") and not is_ai_approver(fm["approved_by"])
             and str(fm.get("approved_digest")) == approved_digest(fm, body)
-            and (old.get("status") != SERVED_STATUS
-                 or ("approved_digest" in old and str(old["approved_digest"]) != str(fm["approved_digest"]))
-                 or ((old is not fm or rel in status_touched(mb)) and sent_back(mb, rel, fm)))):
+            and ((sent_back(mb, rel, fm) or approved_in_branch(mb, rel, fm)) if unknown else
+                 (old.get("status") != SERVED_STATUS
+                  or ("approved_digest" in old and str(old["approved_digest"]) != str(fm["approved_digest"]))
+                  or ((old is not fm or rel in status_touched(mb)) and sent_back(mb, rel, fm))))):
         return None
     how = {SERVED_STATUS: f"`km demote {rel}` in a commit of its own, then `km approve {rel} --by <initials>`",
            "review": f"`km approve {rel} --by <initials>`"}.get(
@@ -972,7 +991,7 @@ def status_touched(mb: str) -> frozenset[str]:
 def kept_approval(mb: str, fm: dict, old_path: str) -> bool:
     """Whether `fm` carries the approved_digest the doc at `old_path` had at the merge base `mb`."""
     old = fm_at(mb, old_path)
-    return old is not None and "approved_digest" in old and str(old["approved_digest"]) == str(fm.get("approved_digest"))
+    return isinstance(old, dict) and "approved_digest" in old and str(old["approved_digest"]) == str(fm.get("approved_digest"))
 
 
 def copy_kind(rel: str, fm: dict, mb: str, old_path: str | None) -> str | None:
@@ -1139,11 +1158,17 @@ def main() -> int:
             if _r not in _checked and _o and _o != _r and was_doc(_o, schema_then) and (ROOT / _r).is_file():
                 _text = (ROOT / _r).read_text(encoding="utf-8-sig", errors="replace")
                 _fm, _then = frontmatter(_text), doc_at(mb, _o)
-                if isinstance(_fm, dict) and "__error__" not in _fm and (
-                        _why := lowered_problem(_r, _fm, body_of(_text), _then and _then[0], mb, default_then)):
+                _old = _then and _then[0]
+                if not isinstance(_fm, dict) or "__error__" in _fm:   # fails closed where it was at level human
+                    if _old is REFUSED or (isinstance(_old, dict) and approval_level(with_aliases(_old), default_then) == "human"):
+                        _how = ("has no frontmatter" if _fm is None else "has a frontmatter that is no mapping"
+                                if not isinstance(_fm, dict) else f"has a frontmatter that does not parse ({_fm['__error__']})")
+                        errors.append(("signoff", _r, f"it moved here from {_o}, where km does not check it, and {_how}, so its "
+                                                      f"approval level cannot be compared with the one it had there: fix the frontmatter"))
+                elif _why := lowered_problem(_r, _fm, body_of(_text), _old, mb, default_then):
                     errors.append(("signoff", _r, _why if _fm.get("status") in RETIRED_STATUS else (
                         # km demote and km approve refuse a path km does not check
-                        f"the approval level was lowered from human to ai in this pull request, and it moved here "
+                        f"{_lowered(_old is REFUSED)}, and it moved here "
                         f"from {_o}, where km does not check it: move it back and have a person sign it off there, "
                         f"or keep it at human with `approval: human`")))
     for rel in _target_list:
@@ -1173,6 +1198,8 @@ def main() -> int:
         digest = approved_digest(fm, body) if "approved_digest" in fm and fm.get("status") == SERVED_STATUS else None
         if rel in changed:
             _then = changed[rel] and doc_at(mb, changed[rel])
+            if _then and _then[0] is REFUSED and not was_doc(changed[rel], schema_then):
+                _then = None, _then[1]               # never a doc there: no level to lower, as a file without frontmatter
             if _why := (lowered_problem(rel, fm, body, _then and _then[0], mb, default_then)
                         or signoff_problem(rel, fm, body, _then, mb, changed[rel])):
                 errors.append(("signoff", rel, _why))

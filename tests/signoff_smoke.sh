@@ -325,6 +325,66 @@ S; { [ "$rc" = 1 ] && lowered && has_signoff arch/d.md && has_signoff "move it b
 lv_repo ai; printf 'fields: {audience: {alias: aud}}\n' >> "$T/schema.local.yaml"; lv_base 'type: note\naud: customer\n'
 lv_ed d.md 's/^aud: customer/aud: internal/'; commit "lower by the alias"
 S; { [ "$rc" = 1 ] && lowered; } && ok "lowering through a field alias fails" || no "alias lowered (rc=$rc: $out)"
+
+# a merge-base frontmatter km refuses to read (a block over 64 KiB, nested aliases) is not "no
+# frontmatter": its level counts as human, so a branch that makes the doc readable at level ai needs a
+# person's sign-off; and a doc moved where km does not check it, its frontmatter refused, fails closed
+PAD="x-pad: \"$(printf 'x%.0s' {1..70000})\"\n"
+unread_base(){ has_signoff "its frontmatter at the merge base was not read, so its approval level there counts as human, and it is at ai now"; }
+for k in big alias syntax date; do
+  lv_repo ai
+  case "$k" in big) x="$PAD";; alias) x="x-big:\n$(alias_bomb)";; syntax) x='x-bad: [unclosed\n';; date) x='x-when: 2026-02-30\n';; esac
+  lv_doc d.md "type: note\nstatus: review\naudience: internal\n$x"
+  commit base; git -C "$T" switch -q -c topic
+  lv_ed d.md '/^x-pad:/d; /^x-big:/,/^  - &a12/d; /^x-bad:/d; /^x-when:/d'; commit "readable at level ai"
+  km approve --root "$T" "$T/d.md" --by ai:m >/dev/null 2>&1 || no "km approve ai:m ($k)"; commit "approve ai"
+  S; { [ "$rc" = 1 ] && unread_base; } && ok "a merge-base frontmatter refused ($k) counts as level human, and says so: an AI sign-off does not pass" || no "refused base $k, AI (rc=$rc: $out)"
+  signoff_as_told d.md AB; S; [ "$rc" = 0 ] && ok "...a person's sign-off in the branch does ($k)" || no "refused base $k, person (rc=$rc: $out)"
+done
+# accepted and signed off by a person at level human, its frontmatter not read at the merge base: a PR
+# that only makes it readable and drops `approval: human` keeps that approval, which is no sign-off here
+lv_repo ai; lv_doc d.md 'type: note\nstatus: review\naudience: internal\napproval: human\n'
+km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1 || no "base approve (refused, accepted)"
+lv_ed d.md "s/^type: note\$/type: note\\
+x-bad: [unclosed/"; commit base; git -C "$T" switch -q -c topic
+lv_ed d.md '/^x-bad:/d; /^approval: human/d'; commit "readable, lowered"
+S; { [ "$rc" = 1 ] && unread_base; } && ok "an accepted doc not read at the merge base, made readable and lowered, keeps no sign-off" || no "refused accepted lowered (rc=$rc: $out)"
+signoff_as_told d.md AB; S; [ "$rc" = 0 ] && ok "...until a person signs it off in the branch" || no "refused accepted, person (rc=$rc: $out)"
+# the moves keep a long body, so git pairs the old path with the new one
+lv_long(){ printf -- '---\n%b---\n%s\n' "$2" "$(seq 1 2000 | tr '\n' ' ')" > "$T/$1"; }
+lv_repo ai; printf 'skip_prefixes: [arch/]\n' >> "$T/schema.local.yaml"
+lv_long d.md "type: note\ntitle: t\ntimestamp: 2026-01-15\nauthor: TT\nowner: TT\ntags: [t]\nstatus: review\naudience: internal\nx-big:\n$(alias_bomb)"; commit base
+git -C "$T" switch -q -c topic; mkdir -p "$T/arch"; git -C "$T" mv d.md arch/d.md; lv_ed arch/d.md '/^x-big:/,/^  - &a12/d'; commit "move under skip, readable"
+S; { [ "$rc" = 1 ] && unread_base && has_signoff "move it back"; } && ok "a doc moved under skip_prefixes from a refused frontmatter fails" || no "moved from refused (rc=$rc: $out)"
+bad=""
+for k in refused none list refused-both; do
+  lv_repo ai; printf 'skip_prefixes: [arch/]\n' >> "$T/schema.local.yaml"
+  # refused-both: refused at the merge base too, where its level counts as human (no `approval: human`)
+  lv_long d.md "type: note\ntitle: t\ntimestamp: 2026-01-15\nauthor: TT\nowner: TT\ntags: [t]\nstatus: review\naudience: internal\n$([ "$k" = refused-both ] && alias_bomb | sed '1s/^/x-big:\\n/' || printf 'approval: human\\n')"; commit base
+  git -C "$T" switch -q -c topic; mkdir -p "$T/arch"; git -C "$T" mv d.md arch/d.md; body="$(tail -n 1 "$T/arch/d.md")"
+  case "$k" in refused|refused-both) printf -- '---\nx-big:\n%b---\n%s\n' "$(alias_bomb)" "$body";; none) printf '%s\n' "$body";; list) printf -- '---\n- a\n- b\n---\n%s\n' "$body";; esac > "$T/arch/d.md"
+  commit "move under skip, frontmatter $k"
+  S; { [ "$rc" = 1 ] && has_signoff "arch/d.md - it moved here from d.md" && has_signoff "approval level cannot be compared"; } || bad+=" $k($rc: $out)"
+done
+[ -z "$bad" ] && ok "a doc at level human moved under skip_prefixes whose frontmatter is refused, missing or no mapping fails, and one refused there and here: its level cannot be compared" || no "moved, unread now:$bad"
+# a raw note under skip_prefixes, its frontmatter a YAML error, was never a doc: moved into the docs with
+# a frontmatter at level ai, an AI sign-off passes, as for a file that had none
+lv_repo ai; printf 'skip_prefixes: [raw/]\n' >> "$T/schema.local.yaml"; mkdir -p "$T/raw"
+lv_long raw/n.md "title: Meeting: X\n"; commit base
+git -C "$T" switch -q -c topic; git -C "$T" mv raw/n.md n.md; body="$(tail -n 1 "$T/n.md")"
+printf -- '---\ntype: note\ntitle: t\ntimestamp: 2026-01-15\nauthor: TT\nowner: TT\ntags: [t]\nstatus: review\naudience: internal\n---\n%s\n' "$body" > "$T/n.md"; commit "a raw note made a doc"
+km approve --root "$T" "$T/n.md" --by ai:m >/dev/null 2>&1 || no "km approve ai:m (raw note)"; commit "approve ai"
+S; [ "$rc" = 0 ] && ok "a raw note under skip_prefixes, its frontmatter a YAML error, moved into the docs at level ai passes with an AI sign-off" || no "raw note moved in (rc=$rc: $out)"
+# a commit inside the branch whose frontmatter km refuses: its status is unknown there, so a send-back
+# across it is none (the approval after it may be one copied in by hand); one after it is
+lv_repo ai; lv_base 'type: note\naudience: internal\napproval: human\n'
+km demote --root "$T" "$T/d.md" >/dev/null 2>&1 || no "km demote (refused inside)"; commit "demote"
+lv_ed d.md "s/^status: review\$/status: draft\\
+x-when: 2026-02-30/"; commit "status changed, not read"
+lv_ed d.md 's/^status: draft$/status: review/; /^x-when:/d; /^approval: human/d'
+km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1 || no "km approve AB (refused inside)"; commit "lowered, approved after it"
+S; { [ "$rc" = 1 ] && lowered; } && ok "a commit inside the branch whose frontmatter is not read: no send-back across it" || no "refused inside the branch (rc=$rc: $out)"
+signoff_as_told d.md AB; S; [ "$rc" = 0 ] && ok "...a demote and approve after it is one" || no "refused inside, signed off after (rc=$rc: $out)"
 git -C "$T" reset -q --hard main; printf 'fields: {audience: {alias: aud2}}\n' >> "$T/schema.local.yaml"; lv_ed d.md 's/^body$/new body/'; commit "alias changed, and a doc"
 S; { [ "$rc" = 1 ] && has_signoff "a field alias changed in this pull request"; } && ok "a changed field alias with a doc changed fails" || no "alias changed (rc=$rc: $out)"
 # an alias change alone, no doc touched, that lowers docs (customer docs carry `aud: internal`) fails too

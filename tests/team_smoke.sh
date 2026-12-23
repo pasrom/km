@@ -1439,9 +1439,11 @@ acc_doc "$D/d/legacy.md" legacy accepted 'approved_by: DD\napproved_at: 2026-01-
 acc_doc "$D/d/open.md" open review
 acc_doc "$D/d/edited.md" edited accepted 'approved_by: DD\napproved_at: 2026-01-15\n'
 acc_doc "$D/d/drift.md" drift accepted 'approved_by: DD\napproved_at: 2026-01-15\n'
+acc_doc "$D/d/unread.md" unread accepted 'approved_by: DD\napproved_at: 2026-01-15\nx-when: 2026-02-30\n'   # not read as approved
 git -C "$D" init -q && git -C "$D" add -A && git -C "$D" "${G[@]}" commit -qm init
 sed -i.bak 's/^body$/changed after the approval/; s/^tags: \[t\]$/tags: [t, u]/' "$D/d/drift.md" && rm -f "$D/d/drift.md.bak"
 sed -i.bak 's/^tags: \[t\]$/tags: [t, u]/' "$D/d/legacy.md" && rm -f "$D/d/legacy.md.bak"
+sed -i.bak '/^x-when:/d' "$D/d/unread.md" && rm -f "$D/d/unread.md.bak"
 git -C "$D" "${G[@]}" commit -qam "edit after the approval"
 sed -i.bak 's/^body$/edited, not approved/' "$D/d/edited.md" && rm -f "$D/d/edited.md.bak"
 out="$(km upgrade --root "$D" --pin v0.9.0 2>&1)"
@@ -1455,6 +1457,8 @@ out="$(km upgrade --root "$D" --pin v1.99.0 2>&1)"
   && ok "upgrade takes no uncommitted text as approved" || no "upgrade and an edited doc ($out)"
 { ! grep -q approved_digest "$D/d/drift.md" && out_has "recorded no approved_digest for d/drift.md (changed since its approval)"; } \
   && ok "upgrade takes no text committed after the approval as approved (a tags-only commit is fine)" || no "upgrade and a drifted doc ($out)"
+{ ! grep -q approved_digest "$D/d/unread.md" && out_has "d/unread.md (changed since its approval)"; } \
+  && ok "upgrade takes no text as approved where km did not read the approved version's frontmatter" || no "upgrade and an unread approved version ($out)"
 out="$(KM_LOCAL=1 km validate --root "$D" "$D/d/legacy.md" 2>&1)" && ok "a doc given its digest by upgrade validates" || no "validate after upgrade ($out)"
 sed -i.bak 's/^body$/changed body/' "$D/d/legacy.md" && rm -f "$D/d/legacy.md.bak"
 out="$(KM_LOCAL=1 km validate --root "$D" "$D/d/legacy.md" 2>&1)"; rc=$?
