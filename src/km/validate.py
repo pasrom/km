@@ -830,6 +830,12 @@ def replaced_human(mb: str, origins: dict, schema_then: dict, default_then: str)
     return [p for p in gone if keep(p)], {n: o for n, o in tied.items() if keep(o)}
 
 
+def reviews_of(fm: dict) -> list[str]:
+    """The AI pre-reviews on record: the `reviewed_by` entries that are non-blank text (null, a number or
+    blank text records nobody's review)."""
+    return [e for e in as_list(fm.get("reviewed_by")) if isinstance(e, str) and e.strip()]
+
+
 def _blank(value) -> bool:
     """Whether a field holds nothing: absent or null, or an empty or blank string, list or mapping."""
     return value is None or (isinstance(value, str) and not value.strip()) or value in ([], {})
@@ -1131,7 +1137,7 @@ def signoff_problem(rel: str, fm: dict, body: str, then: tuple[dict | None, str]
         # the content the approval saw; with the gate on approval-stale reports it
         return None if GATE_ON or str(fm["approved_digest"]) == now else f"changed since its sign-off: {fix}"
     level = approval_level(fm)
-    if st == "review" and level == "human" and as_list(fm.get("reviewed_by")):
+    if st == "review" and level == "human" and reviews_of(fm):
         return None                                  # waits for the person, with the AI review on record
     how = ("`/km review`, then `km approve --by ai:<model>` in a commit of its own" if level == "ai"
            else "`/km review` recorded in `reviewed_by`, then a person's `km approve`")
@@ -1353,6 +1359,9 @@ def main() -> int:
                 warnings.append((f"soft:{t}", rel, f"type '{t}' should have '{rec}'"))
 
         st = fm.get("status")
+        if "reviewed_by" in fm and len(reviews_of(fm)) != len(as_list(fm["reviewed_by"])):
+            errors.append(("reviewed_by", rel, f"reviewed_by {fm['reviewed_by']!r} holds an entry that is no text or blank; "
+                                               f"each entry names a review (`ai:<model> YYYY-MM-DD`)"))
         if not _blank(fm.get("review_by")) and as_date(fm.get("review_by")) is None:   # else no deadline, silently
             errors.append(("date:review_by", rel, f"review_by {fm.get('review_by')!r} is no date (YYYY-MM-DD, a real day): "
                                                    f"the doc would never expire; fix it, or drop it on a type that does not expire"))
