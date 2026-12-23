@@ -60,7 +60,7 @@ Collect only **git-tracked** `.md` files via `git ls-files -z '*.md'`. Exclude f
 
 ## Gate — optional serving-lint (opt-in)
 
-An **advisory** extension of `km validate` for brains whose content is read by a wider audience or an AI/RAG layer. Off by default (existing brains unaffected, bit-identical). It catches honest mistakes before commit; it is **not** an enforcement boundary (a determined author can flip a field or disable it — the real boundary is the publish/release step).
+An **advisory** extension of `km validate` for brains whose content is read by a wider audience or an AI/RAG layer. Off by default. It catches honest mistakes before commit; it is **not** an enforcement boundary (a determined author can flip a field or disable it; the real boundary is the publish/release step).
 
 Enable in `schema.local.yaml` (the repo's own overlay):
 
@@ -95,7 +95,7 @@ A new doc's owner resolves `--owner` > source frontmatter > the author, and the 
 
 The slug and every `--folder` part must be names a clone on Windows can check out, the rule `portable-name` checks: `km promote` refuses any other (exit 2) and writes nothing.
 
-Known limitations (advisory scope, follow-ups): whole-repo mode sees TRACKED files only; per-file mode does not check reverse edges (a target flipping to `draft` is caught only in a full run); link-form coverage is inline/reference/wiki/HTML/angle-bracket (not exhaustive).
+Known limitations: whole-repo mode sees TRACKED files only; per-file mode does not check reverse edges (a target flipping to `draft` is caught only in a full run); link-form coverage is inline/reference/wiki/HTML/angle-bracket (not exhaustive).
 
 ## Index completeness (opt-in)
 
