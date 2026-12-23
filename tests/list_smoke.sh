@@ -85,6 +85,19 @@ L c/merged.md c/own.md --fields path,title,description --json
 kmpy -c 'import json, sys; sys.exit(json.load(sys.stdin) != [{"path": "c/merged.md", "title": "3.30", "description": "2.50"},
  {"path": "c/own.md", "title": "1.10", "description": "4.40"}])' <<< "$out" \
   && ok "a title or description from a merge key is listed as written, with YAML's precedence" || no "merged title ($out)"
+# nested YAML aliases in owner or title expand without end when the field becomes text: such a doc is
+# named as one whose frontmatter does not parse, at once (kmt: a child process with a timeout)
+mkdir -p "$T/al"
+printf -- '---\ntitle: o\nstatus: review\nowner:\n%b---\nbody\n' "$(alias_bomb)" > "$T/al/own.md"
+printf -- '---\ntitle:\n%bstatus: review\n---\nbody\n' "$(alias_bomb)" > "$T/al/title.md"
+cp "$T/c/merged.md" "$T/al/merged.md"; git -C "$T" add al
+out="$(cd "$T" && kmt list al --fields path,title,owner 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -q "2 doc(s) whose frontmatter does not parse, e.g. al/own.md, left out" <<< "$out" && grep -q "^al/merged.md  3.30" <<< "$out"; } \
+  && ok "a doc with nested aliases in owner or title is named as not parsed, at once; a merge key is still read" || no "alias bomb ($rc: $out)"
+out="$(cd "$T" && kmt list al --all --json --fields path,owner 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -q '"al/title.md"' <<< "$out" && grep -q "listed without fields" <<< "$out"; } \
+  && ok "...and with --all it is listed without fields" || no "alias bomb --all ($rc: $out)"
+git -C "$T" rm -rq --cached al && rm -rf "$T/al"
 printf -- '---\ntitle: k\nvalid_for: {1: a, "1": b}\n---\nbody\n' > "$T/c/keys.md"; git -C "$T" add c/keys.md
 L c/keys.md --fields valid_for --json
 kmpy -c 'import json, sys; sys.exit(json.load(sys.stdin) != [{"valid_for": {"!int 1": "a", "!str 1": "b"}}])' <<< "$out" \

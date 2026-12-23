@@ -632,37 +632,77 @@ _FM = re.compile(r"^(---\n(.*?)\n---\n?)(.*)$", re.S)
 MAX_TEXT = 1_000_000     # bytes of a doc read from a pull request; a longer one is not parsed
 MAX_BLOCK = 65_536       # bytes of a frontmatter block; a larger one is not parsed
 MAX_DEPTH = 20           # nesting of a frontmatter block; deeper is not parsed (no km field nests past 3)
+MAX_NODES = 100_000      # nodes a local block may stand for with its aliases expanded (64 KB without any hold fewer)
+MAX_SIZE = MAX_TEXT      # about the bytes of text a local block may stand for with its aliases expanded
 
 
-def yaml_problem(block: str) -> str | None:
+def yaml_problem(block: str, aliases: bool = False) -> str | None:
     """Why the YAML text BLOCK (a frontmatter block, without its '---' lines) is not to be parsed, or
     None: larger than MAX_BLOCK, nested deeper than MAX_DEPTH (every sequence and mapping counts, the
-    top-level mapping too), a YAML alias, or events that cannot be read. Pass the very block the
-    parser gets, so no other split can hide one."""
+    top-level mapping too), or events that cannot be read. Without ALIASES (a page from a pull
+    request) any YAML alias is refused. With them (a doc of the local checkout, where a merge key
+    `<<: *a` is accepted) an alias counts as the node it stands for: refused where the block, its
+    aliases expanded, would nest deeper than MAX_DEPTH, hold more than MAX_NODES nodes or about MAX_SIZE
+    bytes of text (a long scalar named through nested lists), or where an alias stands for a node that
+    holds it; events that cannot be read, and an alias to an anchor not defined, are then left to the
+    parser, which says why. Pass the very block the parser gets, so no other split can hide one."""
     if len(block.encode("utf-8")) > MAX_BLOCK:
         return f"a frontmatter block over {MAX_BLOCK} bytes"
-    depth = 0
+    # open collections [anchor, nodes, levels below, size]; closed anchors: (nodes, levels, size); size: the
+    # bytes of its scalars plus 2 a node, about the text it stands for
+    open_, done, total, size_all = [], {}, 0, 0
     try:
         for e in yaml.parse(block, Loader=yaml.SafeLoader):
-            if isinstance(e, yaml.AliasEvent):
-                return "a YAML alias"
-            depth += isinstance(e, yaml.CollectionStartEvent) - isinstance(e, yaml.CollectionEndEvent)
-            if depth > MAX_DEPTH:
-                return f"nested deeper than {MAX_DEPTH} levels"
+            if isinstance(e, yaml.CollectionStartEvent):
+                open_.append([e.anchor, 1, 0, 2])
+                total, size_all = total + 1, size_all + 2
+                if len(open_) > MAX_DEPTH:
+                    return f"nested deeper than {MAX_DEPTH} levels"
+                continue
+            if isinstance(e, yaml.CollectionEndEvent):
+                anchor, nodes, below, size = open_.pop()
+                levels = below + 1
+            elif isinstance(e, yaml.ScalarEvent):
+                anchor, nodes, levels, size = e.anchor, 1, 0, len(e.value) + 2
+                total, size_all = total + 1, size_all + size
+            elif isinstance(e, yaml.AliasEvent):
+                if not aliases:
+                    return "a YAML alias"
+                if e.anchor not in done:           # inside the node it names: a loop (PyYAML refuses a second anchor of a name)
+                    if any(f[0] == e.anchor for f in open_):
+                        return "a YAML alias to a node that holds it"
+                    return None                    # an anchor not defined: the parser names it
+                anchor, (nodes, levels, size) = None, done[e.anchor]
+                total, size_all = total + nodes, size_all + size
+                if len(open_) + levels > MAX_DEPTH:
+                    return f"nested deeper than {MAX_DEPTH} levels, its aliases expanded"
+                if total > MAX_NODES:
+                    return f"YAML aliases that stand for more than {MAX_NODES} nodes"
+                if size_all > MAX_SIZE:
+                    return f"YAML aliases that stand for more than {MAX_SIZE} bytes"
+            else:
+                continue
+            if anchor:
+                done[anchor] = nodes, levels, size
+            if open_:                           # the node counts in the collection that holds it
+                open_[-1][1] += nodes
+                open_[-1][2] = max(open_[-1][2], levels)
+                open_[-1][3] += size
     except Exception:     # noqa: BLE001 - unreadable YAML: split_frontmatter reads no frontmatter from it either
-        return "YAML that does not parse"
+        return None if aliases else "YAML that does not parse"
     return None
 
 
-def frontmatter_problem(text: str) -> str | None:
-    """Why the frontmatter of TEXT, a doc read from a pull request, is not to be parsed, or None: the
-    text over MAX_TEXT, or its block refused by yaml_problem. TEXT is read as km's readers pass it on
-    (a BOM and CRLF line ends taken away), and the block is the one split_frontmatter parses (_FM)."""
+def frontmatter_problem(text: str, aliases: bool = False) -> str | None:
+    """Why the frontmatter of TEXT is not to be parsed, or None: its block refused by yaml_problem (with
+    ALIASES, for a doc of the local checkout), and without them (a doc read from a pull request) also
+    the text over MAX_TEXT. TEXT is read as km's readers pass it on (a BOM and CRLF line ends taken
+    away), and the block is the one split_frontmatter parses (_FM)."""
     text = text.lstrip("\ufeff").replace("\r\n", "\n")
-    if len(text.encode("utf-8")) > MAX_TEXT:
+    if not aliases and len(text.encode("utf-8")) > MAX_TEXT:
         return f"a doc over {MAX_TEXT} bytes"
     m = _FM.match(text)
-    return yaml_problem(m.group(2)) if m else None
+    return yaml_problem(m.group(2), aliases) if m else None
 
 
 def yaml_reason(exc: Exception, first_line: int = 1) -> str:
@@ -677,15 +717,31 @@ def yaml_reason(exc: Exception, first_line: int = 1) -> str:
 
 
 def split_frontmatter(text: str) -> tuple[dict | None, str, str]:
-    """(frontmatter or None, the raw '---' block, body). No or unparsable block: (None, '', text)."""
+    """(frontmatter or None, the raw '---' block, body). No or unparsable block, or one yaml_problem
+    refuses (frontmatter_problem with aliases says why): (None, '', text)."""
     m = _FM.match(text)
-    if not m:
+    if not m or yaml_problem(m.group(2), aliases=True):   # not parsed: nested aliases would expand without end
         return None, "", text
     try:
         fm = yaml.safe_load(m.group(2)) or {}
     except (yaml.YAMLError, ValueError):   # ValueError: a date YAML cannot build (2026-02-30)
         return None, "", text
     return (fm if isinstance(fm, dict) else None), m.group(1), m.group(3)
+
+
+def unread_reason(text: str) -> str | None:
+    """Why split_frontmatter reads no frontmatter from TEXT (a doc of the local checkout) though it has a
+    '---' block, in one line, or None where it reads one or there is no block."""
+    m = _FM.match(text.lstrip("\ufeff").replace("\r\n", "\n"))
+    if not m:
+        return None
+    if why := yaml_problem(m.group(2), aliases=True):
+        return why
+    try:
+        fm = yaml.safe_load(m.group(2))
+    except (yaml.YAMLError, ValueError) as exc:   # as split_frontmatter
+        return f"YAML that does not parse: {yaml_reason(exc, 2)}"
+    return None if fm is None or isinstance(fm, dict) else "no mapping of fields"
 
 
 def body_of(text: str) -> str:
