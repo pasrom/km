@@ -77,13 +77,11 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import yaml
-
 from km import dashboard_rows as rows_src
-from km.common import (_FM, ROOT, SCHEMA, SERVED_STATUS, approval_level, approved_digest, is_ai_approver, is_article, not_initials,
-                       owners_of, people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md)
+from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, approved_digest, frontmatter_problem, is_ai_approver, is_article,
+                       not_initials, owners_of, people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md)
 from km.paths import git, git_path
-from km.ready import GHOST, MAX_BLOCK, MAX_TEXT, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
+from km.ready import GHOST, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
 from km.remotes import find_upstream, github_repo, gh_run
 
 PAGE = 25                 # pull requests per GraphQL page: the nested connections make a large page slow
@@ -270,43 +268,14 @@ def doc_facts(text: str | None) -> dict:
             "owners": owners_of(fm), "read": True, "digest": content_digest(text)}
 
 
-MAX_DEPTH = 20     # nesting of a frontmatter read from a pull request; deeper is not read (no km field nests past 3)
-
-
-def has_alias(text: str) -> bool:
-    """Whether the frontmatter of TEXT (normalized as safe_facts passes it on) is not to be parsed: it uses
-    a YAML alias (`*a`), nests deeper than MAX_DEPTH, is larger than ready's MAX_TEXT / MAX_BLOCK, or
-    its events cannot be read. It scans exactly the block split_frontmatter, level and content_digest
-    parse (common._FM), so no other split can hide one; it reads parser events only and stops at the
-    first refusal, so nothing is expanded and a deep nesting costs at most MAX_DEPTH levels."""
-    if len(text.encode("utf-8")) > MAX_TEXT:
-        return True
-    m = _FM.match(text)
-    if not m:
-        return False
-    if len(m.group(2).encode("utf-8")) > MAX_BLOCK:
-        return True
-    depth = 0
-    try:
-        for e in yaml.parse(m.group(2), Loader=yaml.SafeLoader):
-            if isinstance(e, yaml.AliasEvent):
-                return True
-            depth += isinstance(e, yaml.CollectionStartEvent) - isinstance(e, yaml.CollectionEndEvent)
-            if depth > MAX_DEPTH:
-                return True
-    except Exception:     # noqa: BLE001 - unreadable YAML: split_frontmatter reads no frontmatter from it either
-        return True
-    return False
-
-
 def safe_facts(text: str | None) -> dict | None:
-    """doc_facts of a page read from a pull request, or None where it is not read: frontmatter with a YAML
-    alias, nested past MAX_DEPTH or past ready's size limits (refused before parsing, since nested aliases expand without end when a field is turned into
-    text, a loop that raises nothing) or one that makes the parser or the digest raise (RecursionError
-    among them, caught). No frontmatter km writes uses an alias."""
+    """doc_facts of a page read from a pull request, or None where it is not read: a frontmatter that
+    common.frontmatter_problem refuses (a YAML alias, nested past MAX_DEPTH, past the size limits),
+    refused before parsing, or one that makes the parser or the digest raise (RecursionError among
+    them, caught). No frontmatter km writes uses an alias."""
     if text is not None:
         text = text.lstrip("\ufeff").replace("\r\n", "\n")     # the text every parser below sees, once
-        if has_alias(text):
+        if frontmatter_problem(text):
             return None
     try:
         return doc_facts(text)

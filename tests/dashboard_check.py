@@ -16,6 +16,7 @@ from pathlib import Path
 
 os.environ["KM_ROOT"] = tempfile.mkdtemp()   # km.common reads a brain at import: an empty one
 from km import dashboard as d  # noqa: E402
+from km import common  # noqa: E402
 from km.common import people_problem  # noqa: E402
 
 SNAP = json.loads((Path(__file__).parent / "fixtures" / "dashboard" / "brain.json").read_text(encoding="utf-8"))
@@ -603,8 +604,8 @@ for at_review, want in ((PAGE.replace("status: review", "status: review\nreviewe
 import subprocess  # noqa: E402
 BOMB = "---\ntype: note\ntitle: T\nx0: &a0 [y]\n" + "".join(f"x{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]\n" for i in range(1, 12)) + \
     "owner: *a11\nstatus: review\n---\nbody\n"
-probe = ("import json, sys; from km import dashboard as d; b, p = json.load(sys.stdin); "
-         "print(json.dumps([d.safe_facts(b), d.page_then(b), d.has_alias(b), d.has_alias(p), d.has_alias(\"---\\na: '*b'\\n---\\n*x* body\\n\")]))")
+probe = ("import json, sys; from km import common as c, dashboard as d; b, p = json.load(sys.stdin); has = lambda x: c.frontmatter_problem(x) is not None; "
+         "print(json.dumps([d.safe_facts(b), d.page_then(b), has(b), has(p), has(\"---\\na: '*b'\\n---\\n*x* body\\n\")]))")
 try:
     out = subprocess.run([sys.executable, "-c", probe], input=json.dumps([BOMB, PAGE]), capture_output=True, text=True, timeout=20)
     got = json.loads(out.stdout or "null") or out.stderr[-300:]
@@ -627,7 +628,7 @@ for what, v in (("closed by ---x", BOMB.replace("\n---\nbody", "\n---x\nbody")),
 # is refused at once; a block past MAX_BLOCK is refused unread
 import time  # noqa: E402
 for what, v, limit in (("60 KB of nested brackets", "---\ntitle: " + "[" * 30000 + "]" * 30000 + "\n---\nbody\n", 2.0),
-                       ("a block past MAX_BLOCK", "---\ntitle: T\nnote: " + "x" * (d.MAX_BLOCK + 10) + "\n---\nbody\n", 2.0),
+                       ("a block past MAX_BLOCK", "---\ntitle: T\nnote: " + "x" * (common.MAX_BLOCK + 10) + "\n---\nbody\n", 2.0),
                        ("MAX_DEPTH + 1 levels, the mapping counted", "---\ntitle: " + "[" * 20 + "]" * 20 + "\n---\nbody\n", 2.0)):
     t0 = time.monotonic()
     try:
