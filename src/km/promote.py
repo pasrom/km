@@ -40,7 +40,9 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -90,6 +92,21 @@ def split_fm(path: Path, name: str) -> tuple[dict, str]:
     return (fm or {}), "\n".join(lines[end + 1:]).lstrip("\n")
 
 
+def temp_beside(path: Path, kind: str) -> Path:
+    """A new, empty file next to `path`, created exclusively under a name no file has (so nothing is
+    ever overwritten or removed but this file), ending in .md so `km validate` checks it as a doc there."""
+    fd, name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=f".{kind}-tmp.md", dir=path.parent)
+    os.close(fd)
+    try:                                   # mkstemp makes it 0600: give it the mode `path` has, or a new file's
+        mode = path.stat().st_mode & 0o7777
+    except OSError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    os.chmod(name, mode)
+    return Path(name)
+
+
 def dump(fm: dict, body: str) -> str:
     return "---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True) + "---\n\n" + body.strip() + "\n"
 
@@ -135,8 +152,9 @@ def _stub_source(src: Path, target_rel: str, prefixes: set[str], src_fm: dict, i
     stub["timestamp"] = today
     stub["status"] = "superseded"
     stub["superseded_by"] = target_rel
-    tmp = src.parent / (src.stem + ".stub-tmp.md")
+    tmp = None
     try:
+        tmp = temp_beside(src, "stub")
         write_text(tmp, dump(stub, f"Moved to the served brain. See [{target_rel}]({target_rel})."))
         r = run_gate(tmp)
         if r.returncode != 0:
@@ -146,7 +164,8 @@ def _stub_source(src: Path, target_rel: str, prefixes: set[str], src_fm: dict, i
             return False
         tmp.replace(src)   # atomic; the source is never left half-written
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
+        if tmp:
+            tmp.unlink(missing_ok=True)
         print(f"stub: could not rewrite source ({exc.__class__.__name__}); source left untouched.")
         return False
     print(f"stub: {src_rel} -> superseded, superseded_by: {target_rel}")
@@ -365,9 +384,13 @@ def main() -> int:
 
     content = dump(fm, body)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.parent / (target.stem + ".promote-tmp.md")
-    write_text(tmp, content)
-    r = run_gate(tmp)
+    tmp = temp_beside(target, "promote")
+    try:
+        write_text(tmp, content)
+        r = run_gate(tmp)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     if r.returncode != 0:
         tmp.unlink(missing_ok=True)
         print("promote: REFUSED — candidate fails the gate, nothing written:")

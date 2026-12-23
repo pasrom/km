@@ -203,6 +203,30 @@ km validate --root "$T" "$T/inbox/scratch.md" >/dev/null 2>&1; stubrc=$?
 { [ -f "$T/bms/moved-topic.md" ] && grep -q '^status: superseded' "$T/inbox/scratch.md" && grep -q 'superseded_by: bms/moved-topic.md' "$T/inbox/scratch.md" && [ "$stubrc" = "0" ]; } \
   && ok "--stub-source: valid redirect stub, no duplicate" || no "--stub-source: valid redirect stub, no duplicate"
 
+# P5b: promote's temporary files never take an existing file's name: a file named as the old fixed temp
+# names (<slug>.promote-tmp.md, <source>.stub-tmp.md) is left as it is, whether the gate passes or fails,
+# and no temporary file is left behind
+printf 'own work\n' > "$T/bms/tmpname.promote-tmp.md"; printf 'other work\n' > "$T/inbox/tsrc.stub-tmp.md"
+printf -- '---\ntype: note\ntitle: Tsrc\ntimestamp: 2026-08-26\nauthor: X\nstatus: draft\ntags: [t]\n---\ntemp body\n' > "$T/inbox/tsrc.md"
+[ "$SEP" = ":" ] && chmod 640 "$T/inbox/tsrc.md"                # a mode of its own, which the stub keeps
+km promote --root "$T" "tmpname" "$T/inbox/tsrc.md" --folder bms --stub-source >/dev/null 2>&1; prc=$?
+{ [ "$prc" = 0 ] && [ -f "$T/bms/tmpname.md" ] && grep -q '^status: superseded' "$T/inbox/tsrc.md" \
+  && [ "$(cat "$T/bms/tmpname.promote-tmp.md")" = "own work" ] && [ "$(cat "$T/inbox/tsrc.stub-tmp.md")" = "other work" ] \
+  && [ -z "$(find "$T/bms" "$T/inbox" -name '.*-tmp.md')" ]; } \
+  && ok "promote and its stub leave files named like their old temp files alone, and no temp file behind" || no "promote temp names (rc=$prc; $(ls -a "$T/bms" "$T/inbox"))"
+# the promoted doc gets a new file's mode, the stubbed source keeps its own (never mkstemp's 0600)
+mode(){ kmpy -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+want="$(kmpy -c 'import os; u = os.umask(0); print(oct(0o666 & ~u))')"; own=0o640; [ "$SEP" = ":" ] || own="$want"
+{ [ "$(mode "$T/bms/tmpname.md")" = "$want" ] && [ "$(mode "$T/inbox/tsrc.md")" = "$own" ]; } \
+  && ok "promote: the promoted doc has a new file's mode, the stubbed source keeps its own" || no "promote modes ($(mode "$T/bms/tmpname.md") $(mode "$T/inbox/tsrc.md"), want $want and $own)"
+printf -- '---\ntype: note\ntitle: Bad\ntimestamp: 2026-08-26\nauthor: X\nstatus: draft\ntags: [t]\n---\nkey AKIAABCDEFGHIJKLMNOP\n' > "$T/inbox/tbad.md"
+printf 'own work\n' > "$T/bms/tmpbad.promote-tmp.md"
+out="$(km promote --root "$T" "tmpbad" "$T/inbox/tbad.md" --folder bms 2>&1)"; prc=$?
+{ [ "$prc" = 1 ] && grep -q "bms/tmpbad.md - match" <<< "$out" && [ "$(cat "$T/bms/tmpbad.promote-tmp.md")" = "own work" ] && [ ! -e "$T/bms/tmpbad.md" ] \
+  && [ -z "$(find "$T/bms" -name '.*-tmp.md')" ]; } \
+  && ok "promote refused by the gate leaves a file named like its old temp file alone, names the doc, leaves no temp file" || no "promote temp, gate fails ($prc: $out)"
+rm -f "$T/bms/tmpname.promote-tmp.md" "$T/inbox/tsrc.stub-tmp.md" "$T/bms/tmpbad.promote-tmp.md" "$T/inbox/tbad.md" "$T/inbox/tsrc.md" "$T/bms/tmpname.md"
+
 # P6: a verbatim-block source yields a schema-VALID stub (language/owner survive; the stub is gated)
 printf -- '---\ntype: verbatim-block\ntitle: VBSrc\ntimestamp: 2026-08-26\nauthor: X\nstatus: draft\nlanguage: en\nowner: X\ntags: [t]\n---\nquote body\n' > "$T/inbox/vbsrc.md"
 km promote --root "$T" "vb-moved" "$T/inbox/vbsrc.md" --folder bms --stub-source >/dev/null 2>&1
