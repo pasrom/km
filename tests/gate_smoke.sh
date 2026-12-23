@@ -1260,4 +1260,22 @@ for form in "an unclosed [[ $long" "[a](${long}.png)"; do
 done
 rm -rf "$L"
 
+# a FILE argument with --root: from the current folder, else from the brain's root, the same for
+# km validate and the commands that edit (approve, demote); a FILE that matches nothing is an error
+mkdir -p "$T/rp"; printf '%s' "$BASE_LOCAL" > "$T/schema.local.yaml"
+doc "$T/rp/r.md" review 'approval: ai\n'; printf -- '---\ntitle: [\n---\nb\n' > "$T/rp/bad.md"
+out="$(cd / && km validate --root "$T" rp/bad.md 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && grep -q "rp/bad.md" <<< "$out"; } && ok "--root: a path from the brain's root is checked from any folder" || no "--root relative validate ($rc: $out)"
+out="$(cd / && km approve --root "$T" rp/r.md --by ai:model-x 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -q '^status: accepted' "$T/rp/r.md"; } && ok "--root: km approve takes the same path" || no "--root relative approve ($rc: $out)"
+out="$(cd / && km demote --root "$T" rp/r.md 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -q '^status: review' "$T/rp/r.md"; } && ok "--root: km demote takes the same path" || no "--root relative demote ($rc: $out)"
+doc "$T/rp/s.md" review 'approval: ai\n'; printf 'key AKIAABCDEFGHIJKLMNOP\n' >> "$T/rp/s.md"
+out="$(cd / && km validate --root "$T" rp/s.md 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && grep -q "gate-secret" <<< "$out" && grep -q "rp/s.md - match" <<< "$out"; } && ok "--root: the secret scan reads a path from the brain's root too" || no "--root relative secret scan ($rc: $out)"
+rm -f "$T/rp/s.md"
+out="$(km validate --root "$T" "$T/rp/r.md" "$T/rp/nope.md" 2>&1)"; rc=$?
+{ [ "$rc" = 2 ] && grep -q "no such file: .*nope.md" <<< "$out"; } && ok "validate: a FILE that matches nothing is an error, exit 2, beside one that does" || no "validate missing file ($rc: $out)"
+rm -rf "$T/rp"
+
 summary smoke || exit 1

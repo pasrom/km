@@ -1002,6 +1002,18 @@ def resolve_slug(nm: str) -> str | None:
     return next((p for p in md_named(f"{nm}.md") if not p.startswith(SKIP)), None)
 
 
+def arg_path(arg: str) -> Path:
+    """A FILE argument as a resolved path: from the current directory, else from the brain's root (so a
+    path relative to the brain works with --root from anywhere), the first that exists inside the brain;
+    where none does, the first that exists, else the one from the current directory when that lies in
+    the brain, else the one from the root. `km list` reads its PATH arguments the same way."""
+    root, here = ROOT.resolve(), Path.cwd().resolve()
+    cands = list(dict.fromkeys([(here / arg).resolve(), (root / arg).resolve()]))
+    return (next((c for c in cands if c.exists() and c.is_relative_to(root)), None)
+            or next((c for c in cands if c.exists()), None)
+            or (cands[0] if here.is_relative_to(root) else cands[-1]))
+
+
 def brain_path(p: Path) -> str | None:
     """`p` resolved, as a brain-relative path; None outside the brain (or where it cannot be resolved)."""
     try:
