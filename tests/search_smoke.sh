@@ -271,6 +271,16 @@ S x --brain . --no-prs; before="$(cov . | grep -o '[0-9]* files')"
 rm "$B/notes/luefter.md"; S x --brain . --no-prs
 [ "$(cov . | grep -o '[0-9]* files')" = "$(( ${before% files} - 1 )) files" ] && ok "a tracked file missing here is not counted" || no "missing file ($before; $out)"
 git -C "$B" checkout -q notes/luefter.md
+# a doc cut at MAX_DOC, or one there but not readable, makes the docs coverage partial: exit 3, both named
+out="$(cd "$B" && KM_ROOT="$B" kmpy -c 'import sys, km.search as s
+s.MAX_DOC = 40
+sys.argv = ["km search", "Größe", "--brain", ".", "--no-prs"]; sys.exit(s.main())' 2>&1)"; rc=$?
+{ [ "$rc" = 3 ] && cov . | grep -q "docs PARTIAL (.*not read in full: .*notes/luefter.md read to 40 bytes" \
+  && grep -q "coverage INCOMPLETE" <<< "$out"; } && ok "a doc read only in part makes the docs coverage partial, exit 3" || no "cut doc ($rc: $out)"
+if [ "$(id -u)" != 0 ] && [ "$SEP" = ":" ]; then
+  chmod 000 "$B/notes/luefter.md"; S Größe --brain . --no-prs; chmod 644 "$B/notes/luefter.md"
+  { [ "$rc" = 3 ] && cov . | grep -q "docs PARTIAL (.*notes/luefter.md not read"; } && ok "a doc that cannot be read makes the docs coverage partial, exit 3" || no "unreadable doc ($rc: $out)"
+fi
 
 if [ -n "$GH_STANDIN" ]; then
 # --- what a diff changes ---

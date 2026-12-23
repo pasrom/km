@@ -112,14 +112,19 @@ class Resource:
 
 # --- docs -------------------------------------------------------------------------------------------
 
-def read_doc(path: Path) -> str | None:
-    """A doc's text, or None where it is missing, unreadable or binary (a NUL byte)."""
+def read_doc(path: Path) -> tuple[str | None, str]:
+    """(a doc's text, or None where it is missing, unreadable or binary (a NUL byte); why it is not read in
+    full: "cut" where it is longer than MAX_DOC, "not read" where it is there but cannot be read, else "")."""
     try:
         with open(path, "rb") as fh:
-            data = fh.read(MAX_DOC)
+            data = fh.read(MAX_DOC + 1)
+    except FileNotFoundError:
+        return None, ""                   # tracked but deleted here: no doc of this checkout
     except OSError:
-        return None
-    return None if b"\0" in data else data.decode("utf-8", errors="replace")
+        return None, "not read"
+    if b"\0" in data:
+        return None, ""
+    return data[:MAX_DOC].decode("utf-8", errors="replace"), "cut" if len(data) > MAX_DOC else ""
 
 
 def status_of(text: str) -> str:
@@ -148,10 +153,12 @@ def search_docs(b: Brain, root: Path, terms: list[str], per_file: int | None = L
     if res.returncode:
         b.docs["reason"] = f"git ls-files failed: {cut(first_line(res.stderr))}"
         return
-    hits, n = [], 0
+    hits, n, unread = [], 0, []
     for p in sorted(x for x in res.stdout.split("\0") if x):
-        text = read_doc(d / p)
-        if text is None:                  # tracked but missing here, unreadable or binary: not counted
+        text, why = read_doc(d / p)
+        if why:                           # a term may sit where it was not read: coverage is partial
+            unread.append({"path": p, "why": why if why == "not read" else f"read to {MAX_DOC} bytes"})
+        if text is None:                  # tracked but missing here or binary: not counted
             continue
         n += 1
         lines = [(i, ln.rstrip("\r")) for i, ln in enumerate(text.split("\n"), 1) if matches(ln, terms)]
@@ -159,7 +166,7 @@ def search_docs(b: Brain, root: Path, terms: list[str], per_file: int | None = L
             hits.append({"path": p, "cite": cite + p, "status": status_of(text), "path_match": matches(p, terms),
                          "lines": [{"line": i, "text": ln} for i, ln in lines[:per_file]]})
     hits.sort(key=lambda h: h["status"] in OLD)     # stable: path order within each group
-    b.docs.update(state="searched", files=n, hits=hits)
+    b.docs.update(state="partial" if unread else "searched", files=n, hits=hits, unread=unread)
 
 
 # --- which repository ---------------------------------------------------------------------------------
@@ -485,9 +492,15 @@ def search_prs(brains: list[Brain], terms: list[str], limit: int, cache: Path) -
 
 def docs_cell(b: Brain) -> str:
     d = b.docs
-    if d["state"] != "searched":
+    if d["state"] not in ("searched", "partial"):
         return f"docs NOT SEARCHED ({d['reason']})"
     extra = f"; {b.note}" if b.note else ""
+    if d["state"] == "partial":
+        unread = [f"{cut(u['path'])} {u['why']}" for u in d["unread"]]
+        if len(unread) > 5:
+            unread = unread[:5] + [f"and {len(unread) - 5} more"]
+        extra += f"; not read in full: {', '.join(unread)}"
+        return f"docs PARTIAL ({plural(d['files'], 'file')}, {plural(len(d['hits']), 'hit')}{extra})"
     return f"docs searched ({plural(d['files'], 'file')}, {plural(len(d['hits']), 'hit')}{extra})"
 
 
