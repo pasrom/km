@@ -156,6 +156,10 @@ S; { [ "$rc" = 0 ] && grep -q '^approved_digest:' "$T/moved/signed.md" && grep -
 
 doc new/human.md review customer; commit "human review doc"
 S; { [ "$rc" = 1 ] && has_signoff new/human.md; } && ok "a doc a person signs off fails in review without a recorded review" || no "human level, no reviewed_by (rc=$rc: $out)"
+# an entry that names nobody's review (null, blank text, a number) records none, and is an error itself
+bad=""; for e in '[null]' '[" "]' '[3]'; do doc new/human.md review customer "reviewed_by: $e\n"; commit "reviewed_by $e"
+  S; { [ "$rc" = 1 ] && has_signoff "new/human.md - is review, not signed off" && grep -q "x reviewed_by" <<< "$out"; } || bad+=" $e($rc: $out)"; done
+[ -z "$bad" ] && ok "reviewed_by holding null, blank text or a number is no recorded review, and an error" || no "empty reviewed_by entries:$bad"
 doc new/human.md review customer 'reviewed_by: ["ai:m 2026-01-16"]\n'; commit "pre-review"
 S; [ "$rc" = 0 ] && ok "with reviewed_by it may wait for the person's sign-off" || no "human level, reviewed_by (rc=$rc: $out)"
 
