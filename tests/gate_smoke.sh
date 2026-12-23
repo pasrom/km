@@ -595,6 +595,17 @@ km approve --root "$T" "$T/ap/p8.md" --by RPA --at 2026-01-01 2>&1 | grep -q "ha
   && ok "approve: a backdated --at does not get round a past review_by" || no "approve: a backdated --at does not get round a past review_by"
 km approve --root "$T" "$T/ap/p8.md" --by RPA --review-by 2020-01-01 >/dev/null 2>&1; [ $? -eq 2 ] && grep -q '^status: review$' "$T/ap/p8.md" \
   && ok "approve: a past --review-by is refused" || no "approve: a past --review-by is refused"
+# a review_by that is no real day is an error, never "no deadline"; so is one that is no date at all
+for rb in '"2026-02-30"' soon; do RB="$rb" doc "$T/ap/rb.md" accepted 'approved_by: X\napproved_at: 2026-09-30\n'
+  out="$(errs "$T/ap/rb.md")"; rc=$?
+  { [ "$rc" = 1 ] && out_has "rb.md - review_by '$(tr -d '"' <<< "$rb")' is no date"; } && ok "validate: review_by $rb is an error" || no "validate: review_by $rb ($rc: $out)"
+done; rm -f "$T/ap/rb.md"
+# an unquoted date that is no real day in schema.local.yaml: a clear error, no traceback
+printf 'meta: {profile: smoke, since: 2026-02-30}\n' > "$T/schema.local.yaml"
+out="$(km validate --root "$T" 2>&1)"; rc=$?; out2="$(km list --root "$T" 2>&1)"; rc2=$?
+{ [ "$rc" != 0 ] && [ "$rc2" != 0 ] && out_has "schema.local.yaml: invalid YAML: day is out of range for month" && ! out_has Traceback && ! grep -q Traceback <<< "$out2"; } \
+  && ok "schema: an impossible unquoted date is a clear error, no traceback" || no "schema: impossible date ($rc/$rc2: $out $out2)"
+printf '%s' "$BASE_LOCAL" > "$T/schema.local.yaml"; rbd
 RB=soon doc "$T/ap/p10.md" review ''
 km approve --root "$T" "$T/ap/p10.md" --by RPA 2>&1 | grep -q "is not a YYYY-MM-DD date" && grep -q '^status: review$' "$T/ap/p10.md" \
   && ok "approve: an unreadable review_by is refused" || no "approve: an unreadable review_by is refused"

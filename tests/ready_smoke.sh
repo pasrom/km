@@ -161,6 +161,7 @@ bad=""
 setup "$(file a.md 1)"; touch "$F/schema.fail"; refused && grep -q "could not be read" <<< "$out" || bad+=" failed"
 setup "$(file a.md 1)"; printf 'fields: [\n' > "$F/schema"; refused || bad+=" unparseable"
 setup "$(file a.md 1)"; printf -- '- a\n' > "$F/schema"; refused || bad+=" list"
+setup "$(file a.md 1)"; printf 'meta: {since: 2026-02-30}\n' > "$F/schema"; { refused && ! grep -q Traceback <<< "$out"; } || bad+=" impossible-date"
 [ -z "$bad" ] && ok "no count when schema.local.yaml at the base fails to read (not a 404), does not parse or is no mapping" || no "schema:$bad"
 
 bad=""

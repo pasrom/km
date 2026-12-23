@@ -128,7 +128,7 @@ def base_schema(repo: str, base: str) -> dict | None:
             return None
         try:
             local = yaml.safe_load(text)
-        except yaml.YAMLError:
+        except Exception:   # noqa: BLE001 - also a value YAML cannot build (a date such as 2026-02-30)
             return None
         return merged_schema(local) if isinstance(local, dict) or local is None else None
     return merged_schema(None)
