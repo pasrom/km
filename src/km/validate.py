@@ -111,7 +111,7 @@ from pathlib import Path
 
 import yaml
 
-from km.common import as_date, APPROVAL_DEFAULT, APPROVAL_FIELDS, APPROVAL_LEVELS, EXEMPT, approval_default_of, approval_level, body_of, is_ai_approver, doc_at, OVERLAY, PIN, RETIRED_STATUS, ROOT, SCHEMA, approval_problem, approved_digest, colliding_keys, REFUSED, unquoted_scalars, as_list, brain_path, folder_of, fresh_run, known_file, pin_state, resolve_slug, submodule_prefixes, tracked_md, under, unportable_part, mount_paths, paths_by_lower, tracked_paths
+from km.common import arg_path, as_date, APPROVAL_DEFAULT, APPROVAL_FIELDS, APPROVAL_LEVELS, EXEMPT, approval_default_of, approval_level, body_of, is_ai_approver, doc_at, OVERLAY, PIN, RETIRED_STATUS, ROOT, SCHEMA, approval_problem, approved_digest, colliding_keys, REFUSED, unquoted_scalars, as_list, brain_path, folder_of, fresh_run, known_file, pin_state, resolve_slug, submodule_prefixes, tracked_md, under, unportable_part, mount_paths, paths_by_lower, tracked_paths
 from km import ownership
 from km.cites import opaque as cite_opaque, problems as cite_problems, uncited
 from km.paths import git
@@ -302,7 +302,7 @@ def targets(given: list[str]) -> list[str]:
         out = []
         for a in given:
             try:
-                rel = Path(a).resolve().relative_to(ROOT).as_posix()
+                rel = arg_path(a).relative_to(ROOT).as_posix()
             except ValueError:
                 print(f"skip (outside repo): {a}", file=sys.stderr)
                 continue
@@ -319,7 +319,7 @@ def secret_targets(given: list[str]) -> list[str]:
         out = []
         for a in given:
             try:
-                rel = Path(a).resolve().relative_to(ROOT).as_posix()
+                rel = arg_path(a).relative_to(ROOT).as_posix()
             except ValueError:
                 continue
             if rel.endswith(".md") and not rel.startswith(SKIP_PREFIXES) and (ROOT / rel).is_file():
@@ -1170,6 +1170,9 @@ def main() -> int:
     if _fatal:
         print(_fatal[0][0], end="")
         sys.exit(_fatal[0][1])
+    if missing := [f for f in given if not arg_path(f).exists()]:   # a name that matches nothing checks nothing
+        print(f"km validate: no such file: {', '.join(missing)}", file=sys.stderr)
+        return 2
     mb, changed = None, {}
     if args.signoff_since:
         mb, changed = changed_since(args.signoff_since) or (None, None)

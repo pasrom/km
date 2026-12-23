@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from km.common import _FM, ROOT, SERVED_STATUS, SKIP, duplicate_problem, frontmatter, sent_back_left, split_frontmatter, unread_reason
+from km.common import _FM, ROOT, arg_path, SERVED_STATUS, SKIP, duplicate_problem, frontmatter, sent_back_left, split_frontmatter, unread_reason
 from km.paths import write_text
 
 
@@ -98,7 +98,7 @@ def edit_docs(docs: list[str], change, prog: str, tolerate: str | None = None) -
     refused all the same, so the run fails. Returns why each refused doc was refused."""
     refused, edits, seen = [], [], set()
     for doc in docs:
-        path = Path(doc).resolve()
+        path = arg_path(doc)
         if path in seen:
             continue   # a doc named twice is handled once
         seen.add(path)
@@ -162,7 +162,7 @@ def edit_sending_back(docs: list[str], change, prog: str) -> int:
         print(f"{prog}: REFUSED {why}")
     # counted from what is on disk now: a doc the gate refused was restored, still accepted
     partial = sum(not isinstance(d := load_doc(p, p), str) and d.raw in left
-                  for p in {Path(doc).resolve() for doc in docs}) if left else 0
+                  for p in {arg_path(doc) for doc in docs}) if left else 0
     if partial:
         print(f"km {prog}: {partial} doc(s) sent back still carry a key km cannot find (quoted?); drop it by hand")
     return 1 if refused or partial else 0
