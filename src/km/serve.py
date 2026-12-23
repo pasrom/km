@@ -17,7 +17,7 @@ import re
 import sys
 from pathlib import Path
 
-from km.common import (CUSTOMER_AUDIENCE, INTERNAL_AUDIENCE, ROOT, SERVED_STATUS, fm_text, is_article, plain,
+from km.common import (_FM, CUSTOMER_AUDIENCE, duplicate_keys, INTERNAL_AUDIENCE, ROOT, SERVED_STATUS, fm_text, is_article, plain,
                        read, split_frontmatter, tracked_md, unread_reason)
 from km.paths import write_text
 
@@ -44,6 +44,9 @@ def main() -> int:
         fm, raw, body = split_frontmatter(text := read(rel))
         if fm is None and unread_reason(text):
             unread.append(rel)
+        elif fm and duplicate_keys(_FM.match(raw).group(2)):   # says two things: which one was approved?
+            unread.append(rel)
+            continue
         if not fm or fm.get("status") != SERVED_STATUS:
             continue
         audience = fm.get("audience", INTERNAL_AUDIENCE)
@@ -73,7 +76,7 @@ def main() -> int:
     }
     write_text(OUT / "manifest.json", json.dumps(manifest, indent=2) + "\n")
     if unread:
-        print(f"km serve: left out {len(unread)} doc(s) whose frontmatter is not read "
+        print(f"km serve: left out {len(unread)} doc(s) whose frontmatter is not read or gives a key twice "
               f"(`km validate` says why): {', '.join(unread)}", file=sys.stderr)
     print(f"served: internal={len(accepted)} customer={len(customer)} "
           f"(bad-audience skipped {skipped_bad_audience}) -> {OUT.relative_to(ROOT)}")

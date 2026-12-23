@@ -556,16 +556,18 @@ def append_fm(raw: str, text: str) -> str:
 
 def demote_raw(raw: str) -> str | None:
     """A served doc's raw '---' block back at `status: review`, its approval lines dropped; the status
-    line edited in place, no YAML round-trip. None if no status line can be rewritten, or the block no
-    longer parses afterwards. An approval key it cannot find (quoted, `approved_by : x`) stays: the
-    doc leaves the served set all the same, which a stale doc must."""
+    line edited in place (every one, where the key is given twice), no YAML round-trip. None if no status
+    line can be rewritten, or the block no longer parses afterwards or still reads as served. An approval
+    key it cannot find (quoted, `approved_by : x`) stays: the doc leaves the served set all the same,
+    which a stale doc must."""
     new, n = re.subn(rf"(?m)^status:[ \t]*['\"]?{re.escape(SERVED_STATUS)}['\"]?[ \t]*(#.*)?$", "status: review", raw)
-    if n != 1:
+    if not n:
         return None
     for key in APPROVAL_FIELDS:   # the whole entry: a block-list approved_by has its `- ` items on the lines below
         while (dropped := set_fm_block(new, key, "")) is not None:
             new = dropped
-    return new if split_frontmatter(new)[0] is not None else None   # never write a block that no longer parses
+    fm = split_frontmatter(new)[0]           # never write a block that no longer parses, or one still served
+    return new if fm is not None and fm.get("status") != SERVED_STATUS else None
 
 
 def approval_left(raw: str) -> list[str]:
@@ -725,6 +727,46 @@ def yaml_reason(exc: Exception, first_line: int = 1) -> str:
     if isinstance(exc, (yaml.YAMLError, ValueError)):
         return str(exc).strip() or type(exc).__name__
     return f"a value YAML cannot build ({type(exc).__name__})"
+
+
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def duplicate_keys(block: str) -> list[str]:
+    """The keys a YAML block gives twice in one mapping, as `key` or `outer.key` (YAML keeps the last
+    value, an in-place edit such as set_fm_line changes the first, so the file then says two things);
+    keys of different types that read as the same text are colliding_keys'. A merge key (`<<`) is
+    left out: a key it brings in is meant to be overridden. Pass a block yaml_problem passed; one that
+    does not compose gives none (the parser says why elsewhere)."""
+    try:
+        node = yaml.compose(block, Loader=yaml.SafeLoader)
+    except Exception:     # noqa: BLE001 - not composed: the parse that follows names the reason
+        return []
+    found, seen, todo = [], set(), [(node, "")]
+    while todo:
+        n, where = todo.pop()
+        if n is None or id(n) in seen:
+            continue
+        seen.add(id(n))
+        if isinstance(n, yaml.MappingNode):
+            keys = set()
+            for k, v in n.value:
+                if isinstance(k, yaml.ScalarNode) and k.tag != _MERGE_TAG:
+                    name = f"{where}.{k.value}" if where else k.value
+                    if (k.tag, k.value) in keys and name not in found:
+                        found.append(name)
+                    keys.add((k.tag, k.value))
+                    todo.append((v, name))
+        elif isinstance(n, yaml.SequenceNode):
+            todo.extend((v, f"{where}[{i}]") for i, v in enumerate(n.value))
+    return found
+
+
+def duplicate_problem(block: str) -> str | None:
+    """Why a frontmatter block with a key given twice is not to be edited or trusted, or None."""
+    dups = duplicate_keys(block)
+    return (f"{'a key' if len(dups) == 1 else 'keys'} given twice ({', '.join(dups)}): YAML keeps the last, an edit "
+            f"changes the first, so the file says two things; keep one") if dups else None
 
 
 def split_frontmatter(text: str) -> tuple[dict | None, str, str]:

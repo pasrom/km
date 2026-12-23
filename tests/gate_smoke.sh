@@ -605,6 +605,39 @@ printf '\xff\xfe---\n' > "$T/ap/bin.md"; cp "$T/ap/bin.md" "$T/bin.bak"; out="$(
 { [ "$rc" = 1 ] && out_has "not UTF-8" && ! out_has "Traceback" && cmp -s "$T/ap/bin.md" "$T/bin.bak"; } \
   && ok "approve: a doc that is not UTF-8 is refused" || no "approve: a doc that is not UTF-8 is refused ($rc: $out)"
 rm -f "$T/ap/bin.md" "$T/bin.bak"
+# a key given twice: YAML keeps the last, km approve's line edit changes the first, so validate fails it and
+# km approve refuses it; a key km approve's line edit does not find (quoted) or leaves half (a block list) is
+# refused before anything is written, since the result would not read as what km approve writes
+doc "$T/ap/dk.md" review 'approved_by: AB\napproved_by: CD\n'; doc "$T/ap/dn.md" review 'x-meta:\n  k: 1\n  k: 2\n'
+out="$(errs "$T/ap/dk.md" "$T/ap/dn.md")"; rc=$?
+{ [ "$rc" = 1 ] && out_has "dk.md - a key given twice (approved_by)" && out_has "dn.md - a key given twice (x-meta.k)"; } \
+  && ok "validate: a key given twice fails, also nested" || no "validate: duplicate key ($rc: $out)"
+cp "$T/ap/dk.md" "$T/dk.bak"; out="$(km approve --root "$T" "$T/ap/dk.md" --by EF 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && out_has "REFUSED ap/dk.md: a key given twice (approved_by)" && cmp -s "$T/ap/dk.md" "$T/dk.bak"; } \
+  && ok "approve: a doc with a key given twice is refused, unchanged" || no "approve: duplicate key ($rc: $out)"
+doc "$T/ap/dq.md" review '"approved_by": CD\n'; cp "$T/ap/dq.md" "$T/dq.bak"; out="$(km approve --root "$T" "$T/ap/dq.md" --by EF 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && out_has "REFUSED ap/dq.md: after the edit, a key given twice (approved_by)" && cmp -s "$T/ap/dq.md" "$T/dq.bak"; } \
+  && ok "approve: a quoted key the edit does not find is refused before writing" || no "approve: quoted key ($rc: $out)"
+doc "$T/ap/dl.md" review 'approved_by:\n  - AB\n'; cp "$T/ap/dl.md" "$T/dl.bak"; out="$(km approve --root "$T" "$T/ap/dl.md" --by EF 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && out_has "REFUSED ap/dl.md: the edited frontmatter would not parse" && cmp -s "$T/ap/dl.md" "$T/dl.bak"; } \
+  && ok "approve: a block list the line edit would leave half is refused before writing" || no "approve: block list ($rc: $out)"
+printf -- '---\nx-d: &d {k: 1}\nx-m:\n  <<: *d\n  k: 2\ntype: concept\ntitle: t\ntimestamp: 2026-09-30\nauthor: X\nstatus: draft\naudience: internal\nlanguage: en\ntags: [t]\nowner: X\n---\nbody\n' > "$T/ap/dm.md"
+out="$(errs "$T/ap/dm.md")"; rc=$?
+[ "$rc" = 0 ] && ok "validate: a key that overrides one a merge key brings in is no duplicate" || no "validate: merge-key override ($rc: $out)"
+# sending such a doc back goes ahead: km demote takes every served status line and drops every approval line,
+# writes it although the key given twice still fails validate, and fails so a person fixes it
+doc "$T/ap/dd.md" accepted 'approved_by: AB\napproved_by: CD\napproved_at: 2026-09-30\n'; printf 'status: accepted\n' > "$T/dd.extra"
+sed -i.bak '/^approved_at:/r '"$T/dd.extra" "$T/ap/dd.md" && rm -f "$T/ap/dd.md.bak" "$T/dd.extra"
+out="$(km demote --root "$T" "$T/ap/dd.md" 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && out_has "written, but km validate still fails on it" && ! grep -q '^status: accepted' "$T/ap/dd.md" && ! grep -q '^approved_by:' "$T/ap/dd.md" \
+  && [ "$(kmpy -c 'import sys, km.common as c; print(c.frontmatter(open(sys.argv[1], encoding="utf-8").read()).get("status"))' "$T/ap/dd.md")" = review ]; } \
+  && ok "demote: a served doc that gives status and approved_by twice is sent back, read as review, and the run fails" || no "demote: duplicate keys ($rc: $out; $(cat "$T/ap/dd.md"))"
+# ...but never as served: a second status line the edit does not find (quoted) keeps it accepted, so it is refused
+doc "$T/ap/de.md" accepted 'approved_by: AB\napproved_at: 2026-09-30\n"status": accepted\n'; cp "$T/ap/de.md" "$T/de.bak"
+out="$(km demote --root "$T" "$T/ap/de.md" 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && out_has "status line cannot be rewritten to review" && cmp -s "$T/ap/de.md" "$T/de.bak"; } \
+  && ok "demote: a doc whose second, quoted status line would keep it served is refused, unchanged" || no "demote: quoted second status ($rc: $out)"
+rm -f "$T/ap/dk.md" "$T/ap/dn.md" "$T/ap/dq.md" "$T/ap/dl.md" "$T/ap/dm.md" "$T/ap/dd.md" "$T/ap/de.md" "$T"/d[kqlne].bak
 OWN= doc "$T/ap/p7.md" review ''; { printf '\357\273\277'; cat "$T/ap/p7.md"; } > "$T/p7.tmp" && mv "$T/p7.tmp" "$T/ap/p7.md"; cp "$T/ap/p7.md" "$T/p7.bak"
 km approve --root "$T" "$T/ap/p7.md" --by RPA 2>&1 | grep -q "km validate fails" && cmp -s "$T/ap/p7.md" "$T/p7.bak" \
   && ok "approve: a refused doc keeps its bytes, BOM included" || no "approve: a refused doc keeps its bytes, BOM included"

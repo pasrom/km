@@ -316,6 +316,10 @@ lv_default ai; echo "exempt_files: [d.md, c.md]" >> "$T/schema.local.yaml"; comm
 S; { [ "$rc" = 1 ] && has_signoff "d.md - was checked at the merge base" && ! has_signoff "c.md -"; } \
   && ok "approval_default to ai with a doc made exempt fails, though no doc changed" || no "default + exempt (rc=$rc: $out)"
 
+# a second `approval:` line lowers the level as YAML reads it (the last): the sign-off check still sees it
+lv_repo ai; lv_base 'type: note\naudience: internal\napproval: human\n'; lv_ed d.md 's/^approval: human$/approval: human\
+approval: ai/'; commit "a second approval line"
+S; { [ "$rc" = 1 ] && lowered && grep -q "duplicate-key" <<< "$out"; } && ok "a level lowered by a key given twice fails the sign-off check, and the key is named" || no "duplicate approval key (rc=$rc: $out)"
 # a doc moved under skip_prefixes as its level drops is still checked, by the merge base's settings
 lv_repo ai; printf 'skip_prefixes: [arch/]\n' >> "$T/schema.local.yaml"; lv_base 'type: note\naudience: internal\napproval: human\n'
 mkdir -p "$T/arch"; git -C "$T" mv d.md arch/d.md; lv_ed arch/d.md '/^approval: human/d'; commit "move under skip, lower"

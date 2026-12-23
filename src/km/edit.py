@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from km.common import ROOT, SERVED_STATUS, SKIP, frontmatter, sent_back_left, split_frontmatter, unread_reason
+from km.common import _FM, ROOT, SERVED_STATUS, SKIP, duplicate_problem, frontmatter, sent_back_left, split_frontmatter, unread_reason
 from km.paths import write_text
 
 
@@ -60,12 +61,41 @@ def load_doc(doc: str, path: Path) -> Loaded | str:
     return Loaded(path, rel, old, fm, raw, body)
 
 
-def edit_docs(docs: list[str], change, prog: str) -> list[str]:
+def key_twice(raw: str) -> str | None:
+    """Why a raw '---' block that gives a key twice may not be signed off, or None: an approval recorded on
+    it binds what YAML reads, while the file says two things. Sending a doc back (km demote) goes ahead."""
+    return duplicate_problem(_FM.match(raw).group(2))
+
+
+def edit_problem(raw: str, want: dict) -> str | None:
+    """Why the edited '---' block `raw` does not read as `want` ({field: value}, compared as text), or
+    None: an edit made line by line must leave no other line of a key in force."""
+    fm = split_frontmatter(raw)[0]
+    if fm is None:
+        return "the edited frontmatter would not parse"
+    if why := duplicate_problem(_FM.match(raw).group(2)):   # a quoted or spaced key the line edit did not find
+        return f"after the edit, {why}"
+    if bad := [k for k, v in want.items() if str(fm.get(k)) != str(v)]:
+        return (f"after the edit {', '.join(f'{k} reads {fm.get(k)!r}' for k in bad)}, not what was written; "
+                f"fix the frontmatter by hand")
+    return None
+
+
+def _only(gate_out: str, category: str) -> bool:
+    """Whether every error `km validate` printed (its `N x category` lines before WARNINGS) is of `category`."""
+    errs = gate_out.split("WARNINGS:", 1)[0]
+    cats = re.findall(r"(?m)^ +\d+ x (\S+)$", errs)
+    return bool(cats) and set(cats) == {category}
+
+
+def edit_docs(docs: list[str], change, prog: str, tolerate: str | None = None) -> list[str]:
     """Edit the docs' frontmatter in place, then gate them with `km validate`. `change(fm, raw, body)`
     returns the refusal as a string, or `(new_raw, message)`: the raw '---' block to write and what
     `prog` prints after the doc's path once it passed. All docs are written before the gate runs, so
     docs linking to each other pass together; a doc that fails is restored byte for byte, which can
-    fail another, until none fails. Returns why each refused doc was refused."""
+    fail another, until none fails. A doc whose only errors after the change are of the category
+    `tolerate` (one a send-back cannot mend, such as a key given twice) stays written and is named as
+    refused all the same, so the run fails. Returns why each refused doc was refused."""
     refused, edits, seen = [], [], set()
     for doc in docs:
         path = Path(doc).resolve()
@@ -96,8 +126,11 @@ def edit_docs(docs: list[str], change, prog: str) -> list[str]:
             if not failed and not together:
                 break
             for d, gate in failed or [(d, whole) for d, _ in pending.values()]:   # fail only together: none passes
-                d.path.write_bytes(d.old)
                 del pending[d.path]
+                if failed and tolerate and _only(gate.stdout, tolerate):
+                    refused.append(f"{d.rel}: written, but km validate still fails on it; fix it by hand:\n{gate.stdout.rstrip()}")
+                    continue
+                d.path.write_bytes(d.old)
                 refused.append(f"{d.rel}: km validate fails after the change, left unchanged:\n{gate.stdout.rstrip()}")
         accepted, pending = list(pending.values()), {}
     finally:
@@ -124,7 +157,7 @@ def edit_sending_back(docs: list[str], change, prog: str) -> int:
                 and frontmatter(res[0]).get("status") != SERVED_STATUS):   # not a relabel that keeps it accepted
             left.add(res[0])
         return res
-    refused = edit_docs(docs, sending, prog)
+    refused = edit_docs(docs, sending, prog, tolerate="duplicate-key")   # a doc sent back leaves the served set
     for why in refused:
         print(f"{prog}: REFUSED {why}")
     # counted from what is on disk now: a doc the gate refused was restored, still accepted

@@ -144,15 +144,20 @@ out="$(cd "$GI" && git add -A && kmt gen-index 2>&1)"; rc=$?
   && grep -q "^km gen-index: the frontmatter of 1 doc(s) is not read, listed by file name (.km validate. says why): f/bomb-doc.md$" <<< "$out"; } \
   && ok "gen-index: a doc with nested aliases in its title is listed by its file name and named, at once; a merge key's title is read" || no "gen-index alias bomb ($rc: $out; $(cat "$GI/f/_index.md"))"
 out="$(cd "$GI" && kmt serve 2>&1)"; rc=$?
-{ [ "$rc" = 0 ] && grep -q "served: internal=0" <<< "$out" && grep -q "^km serve: left out 1 doc(s) whose frontmatter is not read (.km validate. says why): f/bomb-doc.md$" <<< "$out"; } \
+{ [ "$rc" = 0 ] && grep -q "served: internal=0" <<< "$out" && grep -q "^km serve: left out 1 doc(s) whose frontmatter is not read or gives a key twice (.km validate. says why): f/bomb-doc.md$" <<< "$out"; } \
   && ok "serve leaves out an accepted doc with nested aliases in its title and names it, at once" || no "serve alias bomb ($rc: $out)"
 # a value YAML cannot build (`!!bool maybe` raises KeyError in PyYAML): the same, no traceback
 rm "$GI/f/bomb-doc.md"; printf -- '---\ntype: note\ntitle: B\nowner: !!bool maybe\ntimestamp: 2026-08-26\nauthor: X\nstatus: accepted\naudience: internal\ntags: [t]\n---\nbody\n' > "$GI/f/bool-doc.md"
 out="$(cd "$GI" && git add -A && kmt gen-index 2>&1)"; rc=$?
 out2="$(cd "$GI" && kmt serve 2>&1)"; rc2=$?
 { [ "$rc" = 0 ] && [ "$rc2" = 0 ] && grep -qx -- '- \[Bool Doc\](bool-doc.md)' "$GI/f/_index.md" && grep -q "listed by file name (.km validate. says why): f/bool-doc.md$" <<< "$out" \
-  && grep -q "^km serve: left out 1 doc(s) whose frontmatter is not read (.km validate. says why): f/bool-doc.md$" <<< "$out2" && ! grep -q Traceback <<< "$out$out2"; } \
+  && grep -q "^km serve: left out 1 doc(s) whose frontmatter is not read or gives a key twice (.km validate. says why): f/bool-doc.md$" <<< "$out2" && ! grep -q Traceback <<< "$out$out2"; } \
   && ok "gen-index and serve name a doc whose frontmatter holds a value YAML cannot build, no traceback" || no "gen-index/serve unbuildable value ($rc/$rc2: $out $out2)"
+# an accepted doc that gives a key twice says two things: serve leaves it out and names it
+rm "$GI/f/bool-doc.md"; printf -- '---\ntype: note\ntitle: D\naudience: customer\naudience: internal\ntimestamp: 2026-08-26\nauthor: X\nstatus: accepted\ntags: [t]\n---\nbody\n' > "$GI/f/dup-doc.md"
+out="$(cd "$GI" && git add -A && kmt serve 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -q "served: internal=0" <<< "$out" && grep -q "^km serve: left out 1 doc(s) whose frontmatter is not read or gives a key twice (.km validate. says why): f/dup-doc.md$" <<< "$out"; } \
+  && ok "serve leaves out an accepted doc that gives a key twice and names it" || no "serve duplicate key ($rc: $out)"
 rm -rf "$GI"
 
 # a bare [[slug]] in an _index.md is a file name, never a glob pattern
