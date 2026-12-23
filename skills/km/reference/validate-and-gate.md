@@ -28,7 +28,7 @@ Collect only **git-tracked** `.md` files via `git ls-files -z '*.md'`. Exclude f
 - `superseded` status without `superseded_by:` field (or vice versa)
 - If file A has `supersedes: B.md`, file B must have `status: superseded` and `superseded_by: A.md`
 - `related:`, `supersedes:`, `superseded_by:` pointing to non-existent files. Resolve repo-root-relative first, then file-relative
-- `owner-roster`: where `schema.local.yaml` sets `owners: [AB, CD]`, a doc not superseded or obsolete whose owner (each one, for a list) is not on it. The fix is to reassign the doc (`owner:`) in the same PR, or add the person to the roster; a doc without an owner is left to `status_rules`
+- `owner-roster`: where `schema.local.yaml` sets `owners: [AB, CD]`, a doc not superseded or obsolete whose owner (each one, for a list) is not on it. The fix is to reassign the doc (`owner:`) in the same PR, or add the person to the roster in a pull request of its own; a doc without an owner is left to `status_rules`
 
 **🟡 Warnings** (reduce quality — should fix):
 - `status: draft` documents with no git commits touching them in >30 days (use `git log -1 --format=%ct -- <file>`)
