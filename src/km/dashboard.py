@@ -81,6 +81,7 @@ from km import dashboard_rows as rows_src
 from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, approved_digest, frontmatter_problem, is_ai_approver, is_article,
                        not_initials, owners_of, people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md,
                        unread_reason)
+from km.automerge import last_reviewed
 from km.paths import git, git_path
 from km.ready import GHOST, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
 from km.remotes import find_upstream, github_repo, gh_run
@@ -263,10 +264,12 @@ def doc_facts(text: str | None) -> dict:
         return {"level": "human", "signed": False, "status": None, "owners": [], "read": False, "digest": None}
     fm = split_frontmatter(text.lstrip("\ufeff").replace("\r\n", "\n"))[0]
     fm = fm if isinstance(fm, dict) else {}
-    by = fm.get("approved_by")
-    signed = bool(fm.get("status") == SERVED_STATUS and by and not is_ai_approver(by) and fm.get("approved_digest"))
+    by, digest = fm.get("approved_by"), content_digest(text)
+    # a person's approval bound to this text: the digest km approve records, as km validate compares it
+    signed = bool(fm.get("status") == SERVED_STATUS and by and not is_ai_approver(by) and digest
+                  and str(fm.get("approved_digest")) == digest)
     return {"level": level(text, SCHEMA), "signed": signed, "status": fm.get("status"),
-            "owners": owners_of(fm), "read": True, "digest": content_digest(text)}
+            "owners": owners_of(fm), "read": True, "digest": digest}
 
 
 def safe_facts(text: str | None) -> dict | None:
@@ -725,8 +728,8 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
             if who(login(x)) not in (author, "") and not is_bot(x) and t(x.get(k)) and (last_author is None or t(x.get(k)) > last_author)]
     news.sort(key=lambda z: (z[0], z[1]))
     body = pr.get("body") or ""
-    marks = re.findall(r"Last reviewed:\s*`?([0-9a-f]{7,64})", body)
-    prepared = any(lb.startswith("km:") for lb in labels) and bool(marks) and head.startswith(marks[-1])
+    # the last `Last reviewed:` line names the head in full, as km automerge reads it
+    prepared = any(lb.startswith("km:") for lb in labels) and bool(head) and last_reviewed(body) == head.lower()
     ready_counts, ready_why = label_counts(pr, labels)
     failed = next((c.get("detailsUrl") for c in ci_checks(pr) if c.get("conclusion") in FAILED), None)
     run_url = next((r.get("url") for r in snap["runs"].get(n) or [] if r.get("name") == CI_WORKFLOW), None)
