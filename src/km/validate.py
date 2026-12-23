@@ -111,7 +111,7 @@ from pathlib import Path
 
 import yaml
 
-from km.common import APPROVAL_DEFAULT, APPROVAL_FIELDS, APPROVAL_LEVELS, EXEMPT, approval_default_of, approval_level, body_of, is_ai_approver, doc_at, OVERLAY, PIN, RETIRED_STATUS, ROOT, SCHEMA, approval_problem, approved_digest, colliding_keys, REFUSED, unquoted_scalars, as_list, brain_path, folder_of, fresh_run, known_file, pin_state, resolve_slug, submodule_prefixes, tracked_md, under, unportable_part, mount_paths, paths_by_lower, tracked_paths
+from km.common import as_date, APPROVAL_DEFAULT, APPROVAL_FIELDS, APPROVAL_LEVELS, EXEMPT, approval_default_of, approval_level, body_of, is_ai_approver, doc_at, OVERLAY, PIN, RETIRED_STATUS, ROOT, SCHEMA, approval_problem, approved_digest, colliding_keys, REFUSED, unquoted_scalars, as_list, brain_path, folder_of, fresh_run, known_file, pin_state, resolve_slug, submodule_prefixes, tracked_md, under, unportable_part, mount_paths, paths_by_lower, tracked_paths
 from km import ownership
 from km.cites import opaque as cite_opaque, problems as cite_problems, uncited
 from km.paths import git
@@ -961,18 +961,18 @@ def approved_in_branch(mb: str, rel: str, now: dict) -> bool:
     return then is not None and then is not REFUSED and any(then.get(k) != now.get(k) for k in APPROVAL_FIELDS)
 
 
-def schema_at(rev: str) -> dict:
+def schema_at(rev: str):
     """The merged schema as committed in `rev`, from the overlay km reads there (schema.local.yaml, else a
-    legacy schema.yaml): km's base alone where there is none, HEAD's where it does not parse (that commit
-    failed `km validate`; comparing with it would flag every setting)."""
+    legacy schema.yaml): km's base alone where there is none, REFUSED where it does not parse or is no
+    mapping. Never HEAD's: a pull request would then be compared with the settings it brings itself."""
     for name in OVERLAY_NAMES:
         shown = git("show", f"{rev}:./{name}", cwd=ROOT)
         if not shown.returncode:
             try:
                 local = yaml.safe_load(shown.stdout)
-            except yaml.YAMLError:
-                return SCHEMA
-            return merged_schema(local) if isinstance(local, dict) or local is None else SCHEMA
+            except Exception:   # noqa: BLE001 - also a value YAML cannot build (a date such as 2026-02-30)
+                return REFUSED
+            return merged_schema(local) if isinstance(local, dict) or local is None else REFUSED
     return merged_schema(None)
 
 
@@ -1170,10 +1170,12 @@ def main() -> int:
     if changed is None:
         print(f"km validate: no merge base with {args.signoff_since} (fetch it, or check out the full history)", file=sys.stderr)
         return 2
-    schema_then, default_then, default_dropped, docs_changed = {}, None, False, False
+    schema_then, default_then, default_dropped, docs_changed, base_unread = {}, None, False, False, False
     origins, replaced, tied = {}, [], {}
     if mb:
         schema_then = schema_at(mb)
+        if base_unread := schema_then is REFUSED:   # compared with the strictest base: km's own, default human
+            schema_then = merged_schema(None)
         default_then = approval_default_of(schema_then)
         default_dropped = default_then == "human" and APPROVAL_DEFAULT == "ai"   # every doc it lowers, changed or not
         # each changed doc's path at the merge base, resolved once (git's pair, else its renames commit by commit)
@@ -1198,6 +1200,12 @@ def main() -> int:
                 "was checked at the merge base, and this pull request's skip_prefixes, exempt_files or "
                 "reserved_no_frontmatter leave it out: change those in a pull request of their own, which changes "
                 "no doc it leaves out and no approval_default")))
+    if base_unread and (docs_changed or default_dropped or field_aliases(SCHEMA) != field_aliases(schema_then)):
+        errors.append(("signoff", OVERLAY.name, (
+            "cannot be read at the merge base, so no doc's approval level and no setting can be compared with it "
+            "(this pull request is checked against km's own settings: approval_default human, km's field aliases only): "
+            "repair it in a pull request of its own, which changes no doc; where the repair keeps approval_default "
+            "ai or a field alias, a person reviews it and a maintainer merges it past this check")))
     if mb and field_aliases(schema_then) != field_aliases(SCHEMA):   # levels are read through them: no doc can be compared
         errors.append(("signoff", OVERLAY.name, (
             "a field alias changed in this pull request; an alias can stand in for audience, approval or type, so "
@@ -1345,6 +1353,9 @@ def main() -> int:
                 warnings.append((f"soft:{t}", rel, f"type '{t}' should have '{rec}'"))
 
         st = fm.get("status")
+        if not _blank(fm.get("review_by")) and as_date(fm.get("review_by")) is None:   # else no deadline, silently
+            errors.append(("date:review_by", rel, f"review_by {fm.get('review_by')!r} is no date (YYYY-MM-DD, a real day): "
+                                                   f"the doc would never expire; fix it, or drop it on a type that does not expire"))
         for (_st, _kind), _fields in STATUS_RULES.items():
             if _st != st:
                 continue

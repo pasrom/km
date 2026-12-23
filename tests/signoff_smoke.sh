@@ -304,11 +304,11 @@ S; { [ "$rc" = 1 ] && has_signoff "status_rules (a rule dropped or a field remov
 lv_repo ai; mv "$T/schema.local.yaml" "$T/schema.yaml"; lv_base 'type: note\naudience: internal\n'
 lv_ed d.md 's/^tags: \[t\]/tags: [t, u]/'; commit "ripple"
 S; [ "$rc" = 0 ] && ok "approval_default: ai in a legacy schema.yaml at the merge base counts" || no "legacy overlay (rc=$rc: $out)"
-# a merge-base overlay that does not parse is read as HEAD's (a known limit): the PR that repairs it is not flooded
+# a merge-base overlay that does not parse is never read as HEAD's: a PR that repairs it and changes a doc fails
 lv_repo ai; lv_doc e.md 'type: note\nstatus: review\naudience: internal\nreviewed_by: ["ai:m 2026-01-16"]\n'; lv_base 'type: note\naudience: internal\napproval: human\n'
 git -C "$T" switch -q main; printf 'meta: [\n' > "$T/schema.local.yaml"; git -C "$T" add -A; git -C "$T" "${G[@]}" commit -q --no-verify -m broken
 git -C "$T" switch -q topic; git -C "$T" rebase -q main 2>/dev/null; lv_default ai; printf 'exempt_files: [x.md]\n' >> "$T/schema.local.yaml"; lv_ed d.md 's/^body$/new body/'; commit "repair the overlay"
-S; { ! lowered && ! has_signoff "changed in this pull request"; } && ok "a broken merge-base overlay is read as HEAD's, so the repair is not flagged" || no "broken overlay (rc=$rc: $out)"
+S; { [ "$rc" = 1 ] && has_signoff "cannot be read at the merge base"; } && ok "a broken merge-base overlay is not read as HEAD's: its repair with a doc change fails" || no "broken overlay (rc=$rc: $out)"
 
 # approval_default flipped together with a setting that skips the docs it lowers: no doc changed, still fails
 lv_repo human; lv_doc c.md 'type: note\nstatus: review\naudience: customer\nreviewed_by: ["ai:m 2026-01-16"]\n'; lv_base 'type: note\naudience: internal\n'
@@ -560,6 +560,30 @@ lv_doc n.md 'type: note\nstatus: review\naudience: internal\n'; commit "new in r
 km approve --root "$T" "$T/n.md" --by ai:m >/dev/null 2>&1; commit "approve n"; git -C "$T" mv n.md p2/n.md; commit "move n"
 S; [ "$rc" = 0 ] && ok "a new doc approved in the branch and moved after passes" || no "new doc moved (rc=$rc: $out)"
 
+# a merge-base overlay YAML cannot read (a date that is no day) is never replaced by the branch's own: the
+# branch is compared with km's own settings (approval_default human), without a traceback
+broken_base(){ lv_repo human; lv_doc d.md 'type: note\nstatus: review\naudience: internal\n'
+  km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1 || no "base approve (broken overlay)"; commit base
+  printf 'meta: {profile: signoff, since: 2026-02-30}\napproval_default: human\n' > "$T/schema.local.yaml"; commit "break the overlay"
+  git -C "$T" switch -q -c topic; }
+broken_base; lv_default human; commit "repair the overlay"
+S; { [ "$rc" = 0 ] && ! grep -q Traceback <<< "$out"; } && ok "a merge-base overlay with an impossible date is read without a traceback; repairing it alone passes" || no "impossible date at the base (rc=$rc: $out)"
+broken_base; lv_default ai; commit "repair the overlay, approval_default ai"
+S; { [ "$rc" = 1 ] && has_signoff "d.md" && lowered && has_signoff "cannot be read at the merge base" && ! grep -q Traceback <<< "$out"; } \
+  && ok "beside an unreadable merge-base overlay, a repair to approval_default ai fails, lowers the docs it covers and names the overlay" || no "unreadable base, default to ai (rc=$rc: $out)"
+broken_base; lv_default human; printf 'fields: {audience: {alias: aud}}\n' >> "$T/schema.local.yaml"; commit "repair the overlay, with an alias"
+S; { [ "$rc" = 1 ] && has_signoff "cannot be read at the merge base"; } \
+  && ok "beside an unreadable merge-base overlay, a repair that keeps a field alias fails and names the overlay" || no "unreadable base, alias (rc=$rc: $out)"
+# an overlay at the merge base that parses but is no mapping is as unreadable
+lv_repo human; lv_doc d.md 'type: note\nstatus: review\naudience: internal\n'
+km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1 || no "base approve (list overlay)"; commit base
+printf -- '- approval_default\n' > "$T/schema.local.yaml"; commit "a list as overlay"; git -C "$T" switch -q -c topic
+lv_default ai; commit "repair the overlay, approval_default ai"
+S; { [ "$rc" = 1 ] && lowered && has_signoff "cannot be read at the merge base"; } \
+  && ok "a merge-base overlay that is no mapping is never read as HEAD's: a repair to approval_default ai fails" || no "list overlay at the base (rc=$rc: $out)"
+broken_base; lv_default human; lv_ed d.md 's/^body$/new body/'; commit "repair the overlay and change a doc"
+S; { [ "$rc" = 1 ] && has_signoff "cannot be read at the merge base" && has_signoff "repair it in a pull request of its own"; } \
+  && ok "beside an unreadable merge-base overlay, a pull request that changes a doc fails and says to repair it alone" || no "unreadable base, doc changed (rc=$rc: $out)"
 # raising the level, and a level that does not change, ask for nothing
 lv_repo ai; lv_doc d.md 'type: note\nstatus: review\naudience: internal\napproval: ai\n'
 km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1; lv_doc e.md 'type: note\nstatus: review\naudience: internal\napproval: ai\n'

@@ -42,6 +42,9 @@ def _load(p: Path) -> dict | None:
     except yaml.YAMLError as exc:
         PROBLEMS.append(f"{p.name}: invalid YAML: {exc}")
         return None
+    except Exception as exc:   # noqa: BLE001 - a value YAML cannot build: a date (ValueError), `!!bool maybe` (KeyError)
+        PROBLEMS.append(f"{p.name}: invalid YAML: {str(exc).strip() or type(exc).__name__} (quote a date such as \"2026-02-30\" that is no real day)")
+        return None
     if not isinstance(data, dict):
         PROBLEMS.append(f"{p.name}: must be a mapping")
         return None

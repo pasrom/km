@@ -1231,8 +1231,8 @@ cp "$REPO/tests/fixtures/review-request-guide-1.13.1.yml" "$O/$RG"; out="$(km up
 # its script, run with a stand-in gh that serves the pull request's files, the blobs, schema.local.yaml and the
 # comments from files, and keeps what it posts or patches
 if command -v jq >/dev/null && command -v yq >/dev/null; then
-RB="$F/rg-stub"; RGD="$F/rg"; mkdir -p "$RB" "$RGD"
-cat > "$RB/gh" <<'SH'
+RGB="$F/rg-stub"; RGD="$F/rg"; mkdir -p "$RGB" "$RGD"
+cat > "$RGB/gh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >> "$RG_DIR/calls"
 [ -n "${RG_FAIL:-}" ] && case "$*" in *"$RG_FAIL"*) exit 1 ;; esac
@@ -1246,8 +1246,8 @@ case "$*" in
   */comments*) cat "$RG_DIR/comments.json" ;;
 esac
 SH
-chmod +x "$RB/gh"
-command -v timeout >/dev/null || { printf '#!/usr/bin/env bash\nshift; exec "$@"\n' > "$RB/timeout"; chmod +x "$RB/timeout"; }   # stock macOS has none
+chmod +x "$RGB/gh"
+command -v timeout >/dev/null || { printf '#!/usr/bin/env bash\nshift; exec "$@"\n' > "$RGB/timeout"; chmod +x "$RGB/timeout"; }   # stock macOS has none
 kmpy -c 'import sys, yaml; print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["guide"]["steps"] if "TOOLS" not in s.get("env", {})))' "$T/$RG" > "$F/rg.sh"
 fmd(){ printf -- '---\n%s\n---\nbody\n' "$1"; }       # a doc with this frontmatter
 EVIL='d/`'$'\n''```'$'\n''@everyone ::error::pwned.md'   # a file name that would close a code block, mention and pose as a command
@@ -1267,7 +1267,7 @@ rgrun(){ local i=0 files='[]' p
   jq -n --argjson l "${RG_LABELS:-[]}" --argjson r "${RG_REVIEWERS:-[\"Maint\"]}" --arg d "${RG_DRAFT:-false}" --arg c "${RG_CHANGED:-$i}" \
     --arg s "${RG_STATE:-open}" '{state: $s, labels: ($l | map({name: .})), requested_reviewers: ($r | map({login: .})), draft: ($d == "true"),
       changed_files: ($c | tonumber), head: {sha: "abcdef0123456789"}}' > "$RGD/pr.json"
-  RG_DIR="$RGD" PATH="$RB:$SB:$PATH" REPO=o/r PR=9 ACTION="${RG_ACTION:-review_requested}" LABEL="${RG_LABEL:-km:ready}" REQUESTED="${RG_REQUESTED-Maint}" \
+  RG_DIR="$RGD" PATH="$RGB:$SB:$PATH" REPO=o/r PR=9 ACTION="${RG_ACTION:-review_requested}" LABEL="${RG_LABEL:-km:ready}" REQUESTED="${RG_REQUESTED-Maint}" \
     MAINTAINERS="${RG_MAINT-other, maint}" bash "${RG_SCRIPT:-$F/rg.sh}" > "$RGD/out" 2>&1 || return 3; }
 has(){ grep -qxF -- "$2" "$RGD/$1"; }
 section(){ sed -n "/^\*\*$1/,/^\$/p" "$RGD/posted"; }   # a list of the comment, by its heading
