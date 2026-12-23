@@ -171,16 +171,10 @@ setup "$(file a.md 12345)"; refused || bad+=" unread"
 
 # A crafted frontmatter: nested aliases (they expand without end when a field becomes text) in owner or
 # title, also at the base, and a nesting that makes the parser raise RecursionError. km ready runs in a
-# child process with a 20 s timeout (RT), and must give its one line naming the doc.
-RT(){ rm -f "$F/pull.read" "$F/events.read"
-  out="$(cd "$T/brain" && FAKE="$F" PATH="$T/bin:$PATH" kmpy -c 'import subprocess, sys
-try:
-    sys.exit(subprocess.run([sys.executable, "-P", "-m", "km", "ready", "o/r", "9"], timeout=20).returncode)
-except subprocess.TimeoutExpired:
-    print("hang"); sys.exit(124)' 2>&1)"; rc=$?; }
-bomb(){ local i s="  - &a0 [x]\n"; for i in $(seq 1 12); do s+="  - &a$i [$(printf "*a$((i - 1)), %.0s" {1..9})*a$((i - 1))]\n"; done; printf '%s' "$s"; }
-blob 60 "${AI}owner:\n$(bomb)"
-printf -- '---\ntype: note\ntitle:\n%bstatus: review\n%b---\nbody\n' "$(bomb)" "$AI" > "$F/blobs/$(sha 61)"
+# child process with a 20 s timeout (kmt), and must give its one line naming the doc.
+RT(){ rm -f "$F/pull.read" "$F/events.read"; out="$(cd "$T/brain" && FAKE="$F" PATH="$T/bin:$PATH" kmt ready o/r 9 2>&1)"; rc=$?; }
+blob 60 "${AI}owner:\n$(alias_bomb)"
+printf -- '---\ntype: note\ntitle:\n%bstatus: review\n%b---\nbody\n' "$(alias_bomb)" "$AI" > "$F/blobs/$(sha 61)"
 printf -- '---\ntype: note\ntitle: %s%s\nstatus: review\n%b---\nbody\n' "$(printf '[%.0s' {1..3000})" "$(printf ']%.0s' {1..3000})" "$AI" > "$F/blobs/$(sha 62)"
 for c in "60 owner" "61 title" "62 nest"; do
   n=${c% *}; setup "$(file a.md "$n")"; RT

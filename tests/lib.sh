@@ -29,3 +29,15 @@ windows_like(){ with_env "$1" "$PY" -c 'import locale, sys
 sys.exit(sys.getfilesystemencoding() != "utf-8" or "utf" in locale.getpreferredencoding(False).lower())' 2>/dev/null; }
 # with_env "K=V K=V" CMD...: run CMD (a shell function too) with those exported and UTF-8 mode off
 with_env(){ ( export $1 PYTHONUTF8=0; "${@:2}" ) }
+# kmt ARGS...: km ARGS in a child process killed with its own children after 20 s (exit 124, "hang"
+# printed): a crafted frontmatter must never hang a command
+kmt(){ PYTHONWARNDEFAULTENCODING=1 PYTHONWARNINGS=error::EncodingWarning kmpy -c 'import os, signal, subprocess, sys
+p = subprocess.Popen([sys.executable, "-P", "-m", "km", *sys.argv[1:]], start_new_session=os.name != "nt")
+try:
+    sys.exit(p.wait(timeout=20))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL) if os.name != "nt" else p.kill()
+    print("hang"); sys.exit(124)' "$@"; }
+# alias_bomb: a YAML block list (indented by two) of nested aliases, ten references a level: it parses at
+# once, but a field holding it expands to 10^12 entries when turned into text
+alias_bomb(){ local i s="  - &a0 [x]\n"; for i in $(seq 1 12); do s+="  - &a$i [$(printf "*a$((i - 1)), %.0s" {1..9})*a$((i - 1))]\n"; done; printf '%s' "$s"; }
