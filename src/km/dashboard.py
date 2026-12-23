@@ -79,7 +79,8 @@ from pathlib import Path
 
 from km import dashboard_rows as rows_src
 from km.common import (ROOT, SCHEMA, SERVED_STATUS, approval_level, approved_digest, frontmatter_problem, is_ai_approver, is_article,
-                       not_initials, owners_of, people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md)
+                       not_initials, owners_of, people_problem, read, review_due, split_frontmatter, ticket_problem, tracked_md,
+                       unread_reason)
 from km.paths import git, git_path
 from km.ready import GHOST, SCHEMA_BROKEN, control, is_doc, is_index, level, terms_file
 from km.remotes import find_upstream, github_repo, gh_run
@@ -394,7 +395,9 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
         overlap[p["number"]] = None if not mb or fl is None or any(k not in changed for k in keys) else \
             sorted({path for k, path in ((k, k[1]) for k in keys) if changed[k]})
 
-    pages = local_pages()
+    pages, not_read = local_pages()
+    if not_read:
+        notes.append(f"the frontmatter of {plural(len(not_read), 'local page')} could not be read, left out of Your pages: {', '.join(not_read[:5])}")
     open_numbers = {p["number"] for p in open_prs}
     named = sorted({n for pg in pages if pg.get("owners") for n in pg["open_mentions"]} - open_numbers)
     mentions = {n: "OPEN" for n in sorted({n for pg in pages for n in pg["open_mentions"]} & open_numbers)}
@@ -423,13 +426,16 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
             "requests": api.count, "notes": notes}
 
 
-def local_pages() -> list[dict]:
-    """Every doc of the local checkout with the fields "Your pages" reads."""
-    out = []
+def local_pages() -> tuple[list[dict], list[str]]:
+    """Every doc of the local checkout with the fields "Your pages" reads, and the docs whose frontmatter
+    is not read (common.unread_reason: nested aliases, too deep, too large, YAML that does not parse)."""
+    out, unread = [], []
     for rel in sorted(tracked_md()):
         if not is_article(rel):
             continue
-        fm, _, body = split_frontmatter(read(rel))
+        fm, _, body = split_frontmatter(text := read(rel))
+        if fm is None and unread_reason(text):
+            unread.append(rel)
         if not isinstance(fm, dict) or not fm:
             continue
         due = review_due(fm)
@@ -437,7 +443,7 @@ def local_pages() -> list[dict]:
                     "review_by": due.isoformat() if due else None,
                     "title": str(fm.get("title") or ""), "ticket": ticket_text(fm.get("ticket")),
                     "open_mentions": [] if fm.get("status") in ("superseded", "obsolete") else open_mentions(body)})
-    return out
+    return out, unread
 
 
 # D4: a pull request a page calls open: "#12 open", "PR #12 is still open", "#12 (open)", "#12 noch offen",

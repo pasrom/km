@@ -580,7 +580,7 @@ check(d.review_asks([outsiders], {132: SNAP["docs"]["132"]}, d.People(PEOPLE)) =
 PAGE = "---\ntype: note\ntitle: T\naudience: internal\napproval: human\nowner: BOB\nstatus: review\n---\nbody\n"
 pr132 = copy.deepcopy(next(p for p in SNAP["prs"] if p["number"] == 132))
 real = d.read_prs, d.read_files, d.read_blobs, d.local_pages
-d.local_pages = lambda: []
+d.local_pages = lambda: ([], [])
 d.read_prs = lambda api, o, n: ({"defaultBranchRef": {"name": "main", "target": {"oid": "0" * 40}}}, [pr132], False)
 d.read_files = lambda api, repo, n: [{"filename": "plant/page-0.md", "previous_filename": None, "status": "modified", "sha": "e" * 40}]
 d.read_blobs = lambda api, o, n, shas: {"e" * 40: PAGE}
@@ -641,6 +641,24 @@ for what, v, limit in (("60 KB of nested brackets", "---\ntitle: " + "[" * 30000
     check(got is None and took < limit, f"{what} in a frontmatter from a pull request is not read, at once ({got}, {took:.2f} s)")
 check(d.safe_facts("---\ntitle: " + "[" * 19 + "]" * 19 + "\n---\nbody\n") is not None and d.safe_facts(PAGE)["read"],
       "a nesting of MAX_DEPTH levels and a plain page are still read")
+# the local checkout ("Your pages", D4): nested aliases in owner or title are not read and named in a
+# note, at once (a child process with a timeout); a merge key (<<: *a) is still read there
+brain = Path(tempfile.mkdtemp())
+(brain / "plant").mkdir()
+bomb = "  - &a0 [x]\n" + "".join(f"  - &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]\n" for i in range(1, 13))
+(brain / "plant" / "own.md").write_text(f"---\ntype: note\ntitle: O\nstatus: review\nowner:\n{bomb}---\nbody\n", encoding="utf-8")
+(brain / "plant" / "title.md").write_text(f"---\ntype: note\ntitle:\n{bomb}status: review\nowner: BOB\n---\nbody\n", encoding="utf-8")
+(brain / "plant" / "merged.md").write_text("---\nx-o: &o {owner: BOB}\n<<: *o\ntype: note\ntitle: M\nstatus: review\n---\nbody\n", encoding="utf-8")
+subprocess.run(["git", "init", "-q", str(brain)], check=True)
+subprocess.run(["git", "-C", str(brain), "add", "-A"], check=True)
+try:
+    out = subprocess.run([sys.executable, "-c", "import json; from km import dashboard as d; print(json.dumps(d.local_pages()))"],
+                         capture_output=True, text=True, timeout=20, env={**os.environ, "KM_ROOT": str(brain)})
+    got = json.loads(out.stdout or "null") or out.stderr[-300:]
+except subprocess.TimeoutExpired:
+    got = "hang"
+check(isinstance(got, list) and [(p["path"], p["owners"]) for p in got[0]] == [("plant/merged.md", ["BOB"])] and got[1] == ["plant/own.md", "plant/title.md"],
+      f"the local read: nested aliases in owner or title are not read, at once, and named; a merge key's owner is read ({got})")
 # a crafted frontmatter in any pull request marks that page not read; it never stops the run
 d.read_files = lambda api, repo, n: [{"filename": f"plant/page-{i}.md", "previous_filename": None, "status": "modified", "sha": f"{i:040x}"}
                                      for i in range(3)]
@@ -662,13 +680,17 @@ d.read_files = lambda api, repo, n: [{"filename": f"plant/p{i}.md", "previous_fi
 d.read_blobs = lambda api, o, n, shas: {"e" * 40: PAGE}
 live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
 check(any("only 200 of 205 were compared (A7)" in x for x in live["notes"]), f"A7: a cut of the pages at older approvals' commits is named ({live['notes']})")
-d.local_pages = lambda: [{"path": f"plant/m{j}.md", "owners": ["BOB"], "open_mentions": list(range(1000 + 20 * j, 1020 + 20 * j))} for j in range(6)]
+d.local_pages = lambda: ([{"path": f"plant/m{j}.md", "owners": ["BOB"], "open_mentions": list(range(1000 + 20 * j, 1020 + 20 * j))} for j in range(6)], [])
 calls.clear()
 d.gh_run = lambda *a, **k: (calls.append(a), None)[1]
 live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
 asked = [x for x in calls if "issueOrPullRequest" in " ".join(x)]
 check(len(asked) == 2 and "n1099:" in asked[-1][3] and "n1100:" not in " ".join(asked[-1]) and any("only the first 100 were looked up" in x for x in live["notes"]),
       f"D4: 120 numbers: the first 100 are looked up in two requests, a note names the cut ({len(asked)})")
+d.local_pages = lambda: ([], ["plant/own.md", "plant/title.md"])
+live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
+check("the frontmatter of 2 local pages could not be read, left out of Your pages: plant/own.md, plant/title.md" in live["notes"],
+      f"local pages whose frontmatter is not read are named in a note ({live['notes']})")
 d.read_prs, d.read_files, d.read_blobs, d.local_pages = real
 d.gh_run = real_gh
 
