@@ -426,6 +426,15 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
             "requests": api.count, "notes": notes}
 
 
+def _keys_as_text(x):
+    """X with every mapping key as text (str(): None and True become "None" and "True", and keys of the
+    same text merge, the last wins): a frontmatter value may be a mapping with keys of mixed types
+    ({a: 1, 1: x}), which sort_keys cannot order."""
+    if isinstance(x, dict):
+        return {str(k): _keys_as_text(v) for k, v in x.items()}
+    return [_keys_as_text(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
 def local_pages() -> tuple[list[dict], list[str]]:
     """Every doc of the local checkout with the fields "Your pages" reads, and the docs whose frontmatter
     is not read (common.unread_reason: nested aliases, too deep, too large, YAML that does not parse)."""
@@ -1462,7 +1471,7 @@ def main() -> int:
         snap["requests"] += 1 if me else 0
         snap["sources"] = [] if in_ci else [*rows_src.drop_folder(git_path(root, ROWS_DIR)), *extra]
         if a.save:
-            Path(a.save).write_text(json.dumps(snap, indent=1, sort_keys=True, default=str), encoding="utf-8")
+            Path(a.save).write_text(json.dumps(_keys_as_text(snap), indent=1, sort_keys=True, default=str), encoding="utf-8")
     if in_ci:
         snap = {**snap, "notes": list(snap["notes"]) + ["rows files from other tools are not read where CI is set"]}
     maintainers = snap.get("maintainers") or []
