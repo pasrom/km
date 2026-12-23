@@ -27,7 +27,8 @@ account, a person who labels without reading).
 
 Fails closed: anything it cannot read or decide counts as level human. That is a failed or cut read
 (the file list, a tree, the base schema, a doc), a doc without frontmatter or whose frontmatter does
-not parse, holds a YAML anchor or merge key or is over the size limit, a removed doc or one moved out
+not parse, holds a YAML anchor or merge key, nests deeper than common.MAX_DEPTH or is over the size
+limit (common.frontmatter_problem, named in the line), a removed doc or one moved out
 of the docs or into them, a head other than `--head`, a label applied by a deleted account, and a
 pull request that changes no doc.
 
@@ -47,8 +48,8 @@ import yaml
 
 from km import common
 from km.cites import fold
-from km.common import (_FM, MAX_BLOCK, MAX_TEXT, OVERLAY_NAMES, approval_default_of, approval_level, merged_schema, split_frontmatter,
-                       under, was_doc, with_aliases)
+from km.common import (_FM, OVERLAY_NAMES, approval_default_of, approval_level, frontmatter_problem, merged_schema,
+                       split_frontmatter, under, was_doc, with_aliases)
 from km.gen_index import kept_parts, scaffolds
 from km.paths import printable
 from km.remotes import SHA, gh_run, json_lines
@@ -183,11 +184,11 @@ def kept(text: str | None) -> tuple[str, str] | None:
 
 def level(text: str | None, schema: dict) -> str:
     """The approval level of a doc's text under `schema`: human for anything that cannot be read safely."""
-    if text is None or len(text.encode("utf-8")) > MAX_TEXT:
+    if text is None or frontmatter_problem(text):   # size, nesting, an alias: not parsed at all
         return "human"
     text = text.lstrip("﻿").replace("\r\n", "\n")
     m = _FM.match(text)                             # the block split_frontmatter parses
-    if not m or len(m.group(2).encode("utf-8")) > MAX_BLOCK or UNSAFE.search(m.group(2)):
+    if not m or UNSAFE.search(m.group(2)):
         return "human"
     fm = split_frontmatter(text)[0]
     if not isinstance(fm, dict):
@@ -317,6 +318,9 @@ def by_level(repo: str, number: str, head: str | None, pr: dict, events: list, m
                 continue
             return False, f"{printable(path)} is an index {'changed beyond its list' if old else 'not as km gen-index creates it'}, " \
                           "which counts as level human"
+        for side, text in (("", now), (" at the base", then if old else None)):
+            if text is not None and (why := frontmatter_problem(text)):
+                return False, f"{printable(path)}{side}: its frontmatter is not read ({why}), so it counts as level human"
         if (lv := level(now, schema)) != "ai" or (old and level(then, schema) != "ai"):
             return False, f"{printable(path)} is at level human" + (" at the base" if lv == "ai" else "")
         n += 1

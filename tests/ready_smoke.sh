@@ -169,6 +169,48 @@ setup "$(file a.md 12345)"; refused || bad+=" unread"
 [ -z "$bad" ] && ok "level human, so no count: audience not written out, a verbatim-block, a YAML anchor, no or unparseable frontmatter, an unread doc" \
   || no "fail closed:$bad"
 
+# A crafted frontmatter: nested aliases (they expand without end when a field becomes text) in owner or
+# title, also at the base, and a nesting that makes the parser raise RecursionError. km ready runs in a
+# child process with a 20 s timeout (RT), and must give its one line naming the doc.
+RT(){ rm -f "$F/pull.read" "$F/events.read"
+  out="$(cd "$T/brain" && FAKE="$F" PATH="$T/bin:$PATH" kmpy -c 'import subprocess, sys
+try:
+    sys.exit(subprocess.run([sys.executable, "-P", "-m", "km", "ready", "o/r", "9"], timeout=20).returncode)
+except subprocess.TimeoutExpired:
+    print("hang"); sys.exit(124)' 2>&1)"; rc=$?; }
+bomb(){ local i s="  - &a0 [x]\n"; for i in $(seq 1 12); do s+="  - &a$i [$(printf "*a$((i - 1)), %.0s" {1..9})*a$((i - 1))]\n"; done; printf '%s' "$s"; }
+blob 60 "${AI}owner:\n$(bomb)"
+printf -- '---\ntype: note\ntitle:\n%bstatus: review\n%b---\nbody\n' "$(bomb)" "$AI" > "$F/blobs/$(sha 61)"
+printf -- '---\ntype: note\ntitle: %s%s\nstatus: review\n%b---\nbody\n' "$(printf '[%.0s' {1..3000})" "$(printf ']%.0s' {1..3000})" "$AI" > "$F/blobs/$(sha 62)"
+for c in "60 owner" "61 title" "62 nest"; do
+  n=${c% *}; setup "$(file a.md "$n")"; RT
+  [ "$rc" = 1 ] && [ "$(wc -l <<< "$out")" -eq 1 ] && grep -q "^does not count: .*a.md: its frontmatter is not read (" <<< "$out" || bad+=" ${c#* }($rc: ${out:0:200})"
+done
+setup "$(file a.md 1)"; base a.md 60; RT
+[ "$rc" = 1 ] && grep -q "a.md at the base: its frontmatter is not read (a YAML alias)" <<< "$out" || bad+=" base($rc: ${out:0:200})"
+[ -z "$bad" ] && ok "a frontmatter with nested aliases in owner or title (at the head or the base) or nested 3000 deep is not read: one line names the doc, at once, no traceback" \
+  || no "crafted frontmatter:$bad"
+got="$(kmpy - "$F/blobs/$(sha 62)" <<'PY' 2>&1
+import sys
+from km.common import merged_schema
+from km.ready import level
+print(level(open(sys.argv[1], encoding="utf-8").read(), merged_schema(None)))
+PY
+)"
+[ "$got" = human ] && ok "...and level() itself (which km dashboard reads too) makes such a doc level human, no RecursionError" || no "level of a deep nesting (${got:0:200})"
+# a doc over MAX_TEXT at level ai: split_frontmatter reads it (a doc of the checkout has no such limit),
+# so only level()'s own guard makes it human
+{ printf -- '---\ntype: note\ntitle: "T"\nstatus: review\n%b---\n' "$AI"; head -c 1100000 /dev/zero | tr '\0' x; echo; } > "$T/big.md"
+got="$(kmpy - "$T/big.md" <<'PY' 2>&1
+import sys
+from km.common import merged_schema
+from km.ready import level
+print(level(open(sys.argv[1], encoding="utf-8").read(), merged_schema(None)))
+PY
+)"
+[ "$got" = human ] && ok "...and level() makes a doc over 1 MB at level ai human" || no "level of a big doc (${got:0:200})"
+rm -f "$T/big.md"
+
 bad=""
 setup "$(file a.md 1 removed)"; refused && grep -q "removes a.md" <<< "$out" || bad+=" removed"
 setup "$(file brains/x.md 1 renamed a.md)"; refused && grep -q "out of the docs" <<< "$out" || bad+=" moved-out"
