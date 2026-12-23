@@ -37,8 +37,15 @@ name: automerge
 # ci only), and main-guard checks that every merged commit belongs to the merged pull request, as
 # for a person's merge.
 #
+# With the signoff workflow set up (its App's ID in the repository variable KM_SIGNOFF_APP_ID, see
+# signoff.yml), a doc at level human no longer waits for the maintainer: it merges once the head carries
+# a successful km/signoff check by that App that lists it, a person's approval. That needs km 1.28.0 or
+# later pinned in ci.yml; with an older one it merges nothing while the variable is set, with a notice.
+# The act job reads the reviews the sign-off rests on again right before the merge. The repository
+# variable KM_BOTS_OFF=1 stops this workflow, like every km bot: nothing merges by itself.
+#
 # It runs after the ci workflow completes for a pull request, when km:ready is applied, when a draft
-# is marked ready for review, and by hand (Actions, automerge, Run workflow, with the number). It never
+# is marked ready for review, when the signoff workflow posts a success, and by hand (Actions, automerge, Run workflow, with the number). It never
 # checks out or runs the pull request's code: workflow_run and pull_request_target run this file from
 # the default branch, and km reads the pull request from the API as data. Three jobs: resolve finds
 # the pull request, decide installs km at the commit the default branch's ci.yml pins and holds a
@@ -72,7 +79,7 @@ permissions: {}
 jobs:
   resolve:
     if: >-
-      vars.KM_AUTOMERGE == '1'
+      vars.KM_AUTOMERGE == '1' && vars.KM_BOTS_OFF != '1'
       && (github.event_name == 'workflow_dispatch'
           || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
               && github.event.workflow_run.conclusion == 'success')
@@ -168,6 +175,7 @@ jobs:
       labelled: ${{ steps.decide.outputs.labelled }}
       head: ${{ steps.decide.outputs.head }}
       tip: ${{ steps.decide.outputs.tip }}
+      reviews: ${{ steps.decide.outputs.reviews }}
       comment: ${{ steps.decide.outputs.comment }}
       # the App (see the top) merges: KM_AUTOMERGE_APP=1 and a merge
       app: ${{ vars.KM_AUTOMERGE_APP == '1' && steps.decide.outputs.merge == '1' && '1' || '' }}
@@ -212,6 +220,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           DEFAULT: ${{ github.event.repository.default_branch }}
+          SIGNOFF_APP: ${{ vars.KM_SIGNOFF_APP_ID }}
         run: |
           set -euo pipefail
           # one commit of the default branch: km automerge refuses when the branch has moved on from it
@@ -224,6 +233,7 @@ jobs:
             echo "::notice::ci.yml on $DEFAULT does not pin exactly one km commit: nothing merged"; exit 0
           fi
           sha="${pins#pasrom/km@}" need=1.20.0   # the first km with km automerge as this workflow runs it
+          [ -z "${SIGNOFF_APP:-}" ] || need=1.28.0   # the first with --signoff-app
           # its version: the pin's comment (`# vX.Y.Z`), else what src/km/__init__.py names at that commit
           version="$(grep -m1 -oE "pasrom/km@${sha}[[:space:]]*#[[:space:]]*v?[0-9]+\.[0-9]+\.[0-9]+" <<<"$ci" \
             | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
@@ -254,9 +264,12 @@ jobs:
           PR: ${{ needs.resolve.outputs.pr }}
           WORKFLOW: ${{ github.workflow }}
           TIP: ${{ steps.pin.outputs.tip }}
+          SIGNOFF_APP: ${{ vars.KM_SIGNOFF_APP_ID }}
         run: |
           set -uo pipefail
-          rc=0; km automerge "$REPO" "$PR" --self "$WORKFLOW" --tip "$TIP" --github-output "$GITHUB_OUTPUT" > "$RUNNER_TEMP/verdict" || rc=$?
+          # the sign-off App's id (signoff.yml): a doc at level human merges with its km/signoff check
+          signoff=(); [[ "${SIGNOFF_APP:-}" =~ ^[0-9]+$ ]] && signoff=(--signoff-app "$SIGNOFF_APP")
+          rc=0; km automerge "$REPO" "$PR" --self "$WORKFLOW" --tip "$TIP" "${signoff[@]}" --github-output "$GITHUB_OUTPUT" > "$RUNNER_TEMP/verdict" || rc=$?
           cat "$RUNNER_TEMP/verdict"
           { echo "#$PR"; echo '```'; cat "$RUNNER_TEMP/verdict"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           # 0 merge, 1 not; anything else (a km without the command) merges nothing and fails no check
@@ -342,6 +355,7 @@ jobs:
           MERGE: ${{ needs.decide.outputs.merge }}
           HEAD: ${{ needs.decide.outputs.head }}
           TIP: ${{ needs.decide.outputs.tip }}
+          REVIEWS: ${{ needs.decide.outputs.reviews }}
           COMMENT: ${{ needs.decide.outputs.comment }}
         run: |
           set -euo pipefail
@@ -374,7 +388,15 @@ jobs:
             | map(select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))) | group_by(.user.login)
             | map(last | select(.state == "CHANGES_REQUESTED")) | length')" \
             || { echo "::notice::could not read the reviews of #$PR again: nothing merged"; exit 0; }
-          if [ "$tip" != "$TIP" ] || [ "$asked" != 0 ] || ! jq -e --arg h "$HEAD" --arg b "$DEFAULT" '.state == "open"
+          # each review a km/signoff sign-off rests on (ID:LOGIN): still that reviewer's latest approving,
+          # change-requesting or dismissing review, approving with no text (km.signoff.live_reasons)
+          stale="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" | jq -sr --arg want "${REVIEWS:-}" 'add // [] | sort_by(.id)
+            | map(select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))) | group_by(.user.login | ascii_downcase)
+            | map(last) as $last | [$want | split(",")[] | select(. != "") | split(":") as [$id, $login]
+            | select(([$last[] | select((.user.login | ascii_downcase) == ($login | ascii_downcase))] | first) as $r
+                     | $r == null or ($r.id | tostring) != $id or $r.state != "APPROVED" or (($r.body // "") | test("\\S")))] | length')" \
+            || { echo "::notice::could not read the reviews of #$PR again: nothing merged"; exit 0; }
+          if [ "$tip" != "$TIP" ] || [ "$asked" != 0 ] || [ "$stale" != 0 ] || ! jq -e --arg h "$HEAD" --arg b "$DEFAULT" '.state == "open"
               and .draft == false and .head.sha == $h and .base.ref == $b and any(.labels[]?; .name == "km:ready")' <<<"$pr" >/dev/null; then
             echo "::notice::the head, the base, the reviews or the label changed after the check: nothing merged"
             post "$marker"$'\n'"Not merged by the automerge workflow: the head, the default branch, the reviews or the label changed after it was checked. It checks again when ci completes on a new push, when \`km:ready\` is applied again, or when it is run by hand."
@@ -388,7 +410,7 @@ jobs:
           if got="$(jq -n --arg sha "$HEAD" '{merge_method: "rebase", sha: $sha}' \
               | GH_TOKEN="${MERGE_TOKEN:-$GH_TOKEN}" gh api -X PUT "repos/$REPO/pulls/$PR/merge" --input - 2>&1)"; then
             echo "merged #$PR at $HEAD"
-            post "$marker"$'\n'"Merged by the automerge workflow (rebase) at $HEAD: every changed doc is at level ai and no control file changed, \`Last reviewed\` names the head and ci passed."
+            post "$marker"$'\n'"Merged by the automerge workflow (rebase) at $HEAD: every changed doc is at level ai or signed off by a person's approval (km/signoff), no control file changed, \`Last reviewed\` names the head and ci passed."
             if [ -n "$unminted" ]; then
               echo "::error::KM_AUTOMERGE_APP is 1 but no App token was minted: merged with GITHUB_TOKEN, so no push run follows. Restrict the environment automerge to the default branch first (GitHub creates a missing one open to every branch), then add its secrets CI_APP_CLIENT_ID and CI_APP_PRIVATE_KEY (see the top of this workflow)"
               exit 1

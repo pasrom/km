@@ -706,6 +706,15 @@ rm "$O/$AM"; out="$(km upgrade --root "$O" 2>&1)"
 cp "$REPO/tests/fixtures/automerge-1.20.0.yml" "$O/$AM"; out="$(km upgrade --root "$O" 2>&1)"
 { cmp -s "$O/$AM" "$AMT" && out_has "updated $AM to this km's version"; } \
   && ok "upgrade replaces the automerge km 1.20.0 shipped (merging with an App's token once KM_AUTOMERGE_APP=1)" || no "upgrade replaces the 1.20.0 automerge ($out)"
+# --- signoff and signoff-review: the human-approval bot, shipped off (KM_SIGNOFF_APP_ID) ---
+for n in signoff signoff-review; do
+  cmp -s "$T/.github/workflows/$n.yml" "$RT/$n.yml" && ok "init --team writes the $n workflow" || no "init --team $n"
+  rm "$O/.github/workflows/$n.yml"
+done
+out="$(km upgrade --root "$O" 2>&1)"
+{ cmp -s "$O/.github/workflows/signoff.yml" "$RT/signoff.yml" && cmp -s "$O/.github/workflows/signoff-review.yml" "$RT/signoff-review.yml" \
+  && out_has "added .github/workflows/signoff.yml" && out_has "does nothing until the repository variable KM_SIGNOFF_APP_ID"; } \
+  && ok "upgrade adds signoff and signoff-review to a team brain that lacks them, saying they are off until KM_SIGNOFF_APP_ID is set" || no "upgrade adds signoff ($out)"
 # --- approve-fork-ci: approves a fork's waiting ci run when the pull request changes only data ---
 cmp -s "$T/$AF" "$AFT" && ok "init --team writes the approve-fork-ci workflow" || no "init --team approve-fork-ci"
 rm "$O/$AF"; out="$(km upgrade --root "$O" 2>&1)"

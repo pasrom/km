@@ -1,0 +1,369 @@
+# Shipped by km (`km init --team` or `km upgrade`); km upgrade replaces it while it is unchanged; once
+# changed it is owned by this repo.
+name: signoff
+
+# The human-approval bot: a person signs a doc off by approving the pull request on GitHub, and this
+# workflow records that sign-off as the check run `km/signoff` on the head commit, written by a GitHub
+# App, so nobody else can write it and the pull request's author cannot forge it in the frontmatter.
+# Deterministic, no model: `km signoff` (at the km commit ci.yml pins) reads the pull request, its
+# reviews and commits, and the docs by blob id, as data, and signs a doc at level human off when an
+# approving review with no text, from a person's login in schema.local.yaml's people map that owns the
+# doc or is one of its maintainers, not the author or a committer of the pull request, given after the
+# base last changed, was given on a commit where the pull request had changed the doc and where the doc
+# is the head's, blob for blob; and when the default branch changed none of the pull request's files
+# since its branch point. Only a pull request into the default branch is signed; the check names the
+# pull request and the commit of the default branch it judged at, and automerge requires that commit to
+# be the tip, or an older one the tip descends from with no path of the pull request and no control
+# file changed since.
+# The check summary has one line per changed doc: who signed it off, the review and its commit, or why
+# nobody did. The rules are at the top of km's src/km/signoff.py. The automerge workflow then merges a
+# pull request whose docs at level human all carry such a sign-off (KM_SIGNOFF_APP_ID below), as it
+# merges one whose docs are all at level ai. The doc lands in review with the sign-off on record in
+# the check; `km approve` in a later pull request serves it.
+#
+# Setup:
+# 1. A GitHub App with the repository permission Checks: read and write, nothing else, installed on
+#    this brain only. Generate a private key. Note its App ID (the App's settings page). Keep it
+#    apart from the other Apps of the team workflows (km's README has the table).
+# 2. Settings, Environments, New environment `signoff`; Deployment branches: selected branches, the
+#    default branch only. Create it before step 4: GitHub creates an environment a workflow names on
+#    its first run, open to every branch. An existing one: check its branches first.
+# 3. In that environment, the secrets CI_APP_CLIENT_ID (this App's client ID) and CI_APP_PRIVATE_KEY
+#    (its private key).
+# 4. The people map in schema.local.yaml (`people: {github-login: INITIALS}`): only those logins sign.
+# 5. The repository variable KM_SIGNOFF_APP_ID set to the App's ID. Unset, the workflow does nothing
+#    and automerge leaves a doc at level human to the maintainer. The repository variable KM_BOTS_OFF=1
+#    stops it too. It needs km 1.28.0 or later pinned in ci.yml; an older one posts nothing, with a notice.
+# 6. A private brain: Settings, Actions, "Run workflows from fork pull requests" on, or a fork's
+#    review starts no run at all.
+# Where the plan offers rulesets, km/signoff may be made a required check with this App as its source
+# (keep the App off the bypass list). A required km/signoff also blocks a person's merge of what the
+# bot does not sign (a control file, a doc signed by a committed `km approve`, an approval with text):
+# give the maintainers a bypass, or leave the check unrequired and rely on automerge, which checks it.
+# Residual risk: the commit authors and committers this workflow checks are text the pusher writes, so
+# someone who can push to the head branch can pose as another account, push, and approve. The
+# ruleset option "Require approval of the most recent reviewable push" is a candidate against that,
+# not verified with this bot (it counts only approvals from people with write access, which a fork
+# contributor lacks).
+#
+# Triggers. A review event of a fork's pull request runs that pull request's copy of the workflows with
+# a read-only token, and a private brain makes such a run wait for "Approve and run". So the review
+# event starts only signoff-review, a workflow that does nothing; this workflow starts when that run is
+# requested (also while it waits for approval), from the default branch, with the secrets. It also runs
+# on each push to the pull request (pull_request_target: the workflow of the pull request's base
+# branch, which is the default branch for every pull request it signs), and by hand
+# (Actions, signoff, Run workflow, with the number). It never checks out or runs the pull request's code,
+# and trusts nothing from the triggering run but the head commit it names. Three jobs: resolve finds
+# the pull request; decide installs km at the commit the default branch's ci.yml pins and holds a
+# read-only token; act runs no km, holds the App's token (Checks: write, this repository only, revoked
+# when the job ends), posts a failure on the judged head at once and a success only while the head,
+# the base and the reviews are what decide judged, then starts the automerge workflow (KM_AUTOMERGE=1) after a success, since no
+# workflow starts on a check.
+#
+# Known limits: each review on a fork's pull request leaves a signoff-review run waiting for approval
+# in the Actions list (approving it does nothing more). A success whose head or reviews changed since
+# decide is not posted: the run of that change posts. Who committed is read from
+# GitHub's link of each commit to an account (a commit linked to none makes every approval not count);
+# that link follows the commit's e-mail, which its author chooses, so it shows whose address a commit
+# names, not who pushed it. A sign-off stays good while the default branch moves on without touching
+# the signed docs; when it touches one, bring the branch up to date (the push runs this again). A doc moved, removed or an index changed beyond its list
+# is left to a person.
+on:
+  workflow_run:
+    workflows: [signoff-review]
+    types: [requested]
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: the pull request number
+        required: true
+
+permissions: {}
+
+jobs:
+  resolve:
+    if: >-
+      vars.KM_SIGNOFF_APP_ID != '' && vars.KM_BOTS_OFF != '1'
+      && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review')
+    runs-on: <RUNNER>
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read   # list the open pull requests
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+    steps:
+      # GitHub's runner image has gh, jq and yq; a self-hosted runner (schema.local.yaml's runner) may not. A missing one is
+      # fetched, pinned by version and sha256, into this job's temp folder; the same step in every km workflow
+      - name: the tools this job runs, where the runner lacks them
+        if: runner.environment != 'github-hosted'
+        env:
+          TOOLS: gh jq
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/km-tools"; mkdir -p "$bin"; echo "$bin" >> "$GITHUB_PATH"
+          case "$(uname -s)-$(uname -m)" in Linux-x86_64) arch=amd64;; Linux-aarch64|Linux-arm64) arch=arm64;; *) arch=;; esac
+          for tool in $TOOLS; do
+            if [ "$tool" = yq ]; then   # mikefarah's yq v4: Ubuntu's yq package is another program
+              yq --version 2>/dev/null | grep -q 'mikefarah/yq.* v4\.' && continue
+            else
+              command -v "$tool" >/dev/null && continue
+            fi
+            gh=https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux
+            jq=https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux
+            yq=https://github.com/mikefarah/yq/releases/download/v4.54.1/yq_linux
+            case "$tool-$arch" in
+              gh-amd64) url="${gh}_amd64.tar.gz" sum=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d;;
+              gh-arm64) url="${gh}_arm64.tar.gz" sum=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63;;
+              jq-amd64) url="$jq-amd64" sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f;;
+              jq-arm64) url="$jq-arm64" sum=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309;;
+              yq-amd64) url="${yq}_amd64" sum=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f;;
+              yq-arm64) url="${yq}_arm64" sum=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b;;
+              *) echo "::error::$tool is missing and km pins no build of it for $(uname -s) $(uname -m): install it on the runner"; exit 1;;
+            esac
+            curl -fsSL --retry 3 -o "$bin/$tool.get" "$url"
+            echo "$sum  $bin/$tool.get" | sha256sum -c --quiet -
+            if [ "$tool" = gh ]; then tar -xzOf "$bin/gh.get" --wildcards '*/bin/gh' > "$bin/gh"; rm "$bin/gh.get"
+            else mv "$bin/$tool.get" "$bin/$tool"; fi
+            chmod +x "$bin/$tool"; echo "installed $tool from $url"
+          done
+      - name: the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != workflow_run ]; then
+            [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::notice::no pull request number: nothing to do"; exit 0; }
+            echo "pr=$NUMBER" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # the review run names no pull request, and for a fork's names the base as its head repository:
+          # an open pull request whose head is the commit the review run names; with several, km signoff
+          # posts a failure on that head (the check is the commit's)
+          prs="$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" | jq -sc --arg sha "$SHA" \
+            'add // [] | [.[] | select(.head.sha == $sha) | .number] | sort')" \
+            || { echo "::error::could not list the open pull requests: nothing posted"; exit 1; }
+          if [ "$(jq length <<<"$prs")" = 0 ]; then
+            echo "::notice::no open pull request has this review's head: nothing to do"; exit 0
+          fi
+          echo "pr=$(jq -r '.[0]' <<<"$prs")" >> "$GITHUB_OUTPUT"
+
+  decide:
+    needs: resolve
+    if: needs.resolve.outputs.pr != ''
+    runs-on: <RUNNER>
+    timeout-minutes: 10
+    permissions:
+      contents: read        # ci.yml, the docs and the schema km reads
+      pull-requests: read   # the pull request, its files, commits and reviews
+    outputs:
+      post: ${{ steps.decide.outputs.post }}
+      conclusion: ${{ steps.decide.outputs.conclusion }}
+      head: ${{ steps.decide.outputs.head }}
+      base_ref: ${{ steps.decide.outputs.base_ref }}
+      seen: ${{ steps.decide.outputs.seen }}
+      title: ${{ steps.decide.outputs.title }}
+      summary: ${{ steps.decide.outputs.summary }}
+      text: ${{ steps.decide.outputs.text }}
+      # the act job holds the App's token: gh and jq come with the runner there, never downloaded
+      app: ${{ steps.decide.outputs.post == '1' && '1' || '' }}
+    steps:
+      # GitHub's runner image has gh, jq and yq; a self-hosted runner (schema.local.yaml's runner) may not. A missing one is
+      # fetched, pinned by version and sha256, into this job's temp folder; the same step in every km workflow
+      - name: the tools this job runs, where the runner lacks them
+        if: runner.environment != 'github-hosted'
+        env:
+          TOOLS: gh
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/km-tools"; mkdir -p "$bin"; echo "$bin" >> "$GITHUB_PATH"
+          case "$(uname -s)-$(uname -m)" in Linux-x86_64) arch=amd64;; Linux-aarch64|Linux-arm64) arch=arm64;; *) arch=;; esac
+          for tool in $TOOLS; do
+            if [ "$tool" = yq ]; then   # mikefarah's yq v4: Ubuntu's yq package is another program
+              yq --version 2>/dev/null | grep -q 'mikefarah/yq.* v4\.' && continue
+            else
+              command -v "$tool" >/dev/null && continue
+            fi
+            gh=https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux
+            jq=https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux
+            yq=https://github.com/mikefarah/yq/releases/download/v4.54.1/yq_linux
+            case "$tool-$arch" in
+              gh-amd64) url="${gh}_amd64.tar.gz" sum=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d;;
+              gh-arm64) url="${gh}_arm64.tar.gz" sum=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63;;
+              jq-amd64) url="$jq-amd64" sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f;;
+              jq-arm64) url="$jq-arm64" sum=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309;;
+              yq-amd64) url="${yq}_amd64" sum=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f;;
+              yq-arm64) url="${yq}_arm64" sum=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b;;
+              *) echo "::error::$tool is missing and km pins no build of it for $(uname -s) $(uname -m): install it on the runner"; exit 1;;
+            esac
+            curl -fsSL --retry 3 -o "$bin/$tool.get" "$url"
+            echo "$sum  $bin/$tool.get" | sha256sum -c --quiet -
+            if [ "$tool" = gh ]; then tar -xzOf "$bin/gh.get" --wildcards '*/bin/gh' > "$bin/gh"; rm "$bin/gh.get"
+            else mv "$bin/$tool.get" "$bin/$tool"; fi
+            chmod +x "$bin/$tool"; echo "installed $tool from $url"
+          done
+      - name: the km the default branch's ci.yml pins
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if ! tip="$(gh api "repos/$REPO/git/ref/heads/$DEFAULT" --jq .object.sha)" \
+              || ! ci="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/.github/workflows/ci.yml?ref=$tip")"; then
+            echo "::notice::could not read ci.yml on $DEFAULT: nothing posted"; exit 0
+          fi
+          pins="$(grep -oE 'pasrom/km@[0-9a-f]{40}' <<<"$ci" | sort -u || true)"
+          if [ "$(grep -c . <<<"$pins" || true)" != 1 ]; then
+            echo "::notice::ci.yml on $DEFAULT does not pin exactly one km commit: nothing posted"; exit 0
+          fi
+          sha="${pins#pasrom/km@}" need=1.28.0   # the first km with km signoff
+          # its version: the pin's comment (`# vX.Y.Z`), else what src/km/__init__.py names at that commit
+          version="$(grep -m1 -oE "pasrom/km@${sha}[[:space:]]*#[[:space:]]*v?[0-9]+\.[0-9]+\.[0-9]+" <<<"$ci" \
+            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          if [ -z "$version" ]; then
+            version="$(gh api -H 'Accept: application/vnd.github.raw' "repos/pasrom/km/contents/src/km/__init__.py?ref=$sha" \
+              | sed -nE "s/^__version__[[:space:]]*=[[:space:]]*[\"']([0-9]+\.[0-9]+\.[0-9]+)[\"'].*/\1/p" | head -1)" || version=""
+          fi
+          if [ -z "$version" ] || [ "$(printf '%s\n%s\n' "$need" "$version" | sort -V | head -1)" != "$need" ]; then
+            echo "::notice::ci.yml on $DEFAULT pins km ${version:-of an unknown version} (${sha:0:7}); signoff needs km $need or later: nothing posted"
+            exit 0
+          fi
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pin.outputs.sha != ''
+        with:
+          repository: pasrom/km
+          ref: ${{ steps.pin.outputs.sha }}
+          path: .km-action
+          persist-credentials: false
+      - uses: ./.km-action          # km's own action at that commit: installs the km CLI, as in ci
+        if: steps.pin.outputs.sha != ''
+      - name: km signoff
+        id: decide
+        if: steps.pin.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.resolve.outputs.pr }}
+        run: |
+          set -uo pipefail
+          rc=0; km signoff "$REPO" "$PR" --github-output "$GITHUB_OUTPUT" > "$RUNNER_TEMP/verdict" || rc=$?
+          cat "$RUNNER_TEMP/verdict"
+          { echo "#$PR"; cat "$RUNNER_TEMP/verdict"; } >> "$GITHUB_STEP_SUMMARY"
+          # 0 success, 1 failure, both posted; anything else (a km without the command) posts nothing and fails no check
+          [ "$rc" -le 1 ] || echo "::notice::km signoff exited $rc (does the pinned km have it?): nothing posted"
+
+  act:
+    needs: [resolve, decide]
+    if: needs.decide.outputs.post == '1'
+    runs-on: <RUNNER>
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read   # the pull request and its reviews, read again
+      actions: write        # start the automerge workflow after a success
+    concurrency:
+      group: signoff-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
+    environment: signoff
+    steps:
+      # GitHub's runner image has gh, jq and yq; a self-hosted runner (schema.local.yaml's runner) may not. A missing one is
+      # fetched, pinned by version and sha256, into this job's temp folder; the same step in every km workflow
+      - name: the tools this job runs, where the runner lacks them
+        if: runner.environment != 'github-hosted' && needs.decide.outputs.app != '1'
+        env:
+          TOOLS: gh jq
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/km-tools"; mkdir -p "$bin"; echo "$bin" >> "$GITHUB_PATH"
+          case "$(uname -s)-$(uname -m)" in Linux-x86_64) arch=amd64;; Linux-aarch64|Linux-arm64) arch=arm64;; *) arch=;; esac
+          for tool in $TOOLS; do
+            if [ "$tool" = yq ]; then   # mikefarah's yq v4: Ubuntu's yq package is another program
+              yq --version 2>/dev/null | grep -q 'mikefarah/yq.* v4\.' && continue
+            else
+              command -v "$tool" >/dev/null && continue
+            fi
+            gh=https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux
+            jq=https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux
+            yq=https://github.com/mikefarah/yq/releases/download/v4.54.1/yq_linux
+            case "$tool-$arch" in
+              gh-amd64) url="${gh}_amd64.tar.gz" sum=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d;;
+              gh-arm64) url="${gh}_arm64.tar.gz" sum=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63;;
+              jq-amd64) url="$jq-amd64" sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f;;
+              jq-arm64) url="$jq-arm64" sum=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309;;
+              yq-amd64) url="${yq}_amd64" sum=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f;;
+              yq-arm64) url="${yq}_arm64" sum=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b;;
+              *) echo "::error::$tool is missing and km pins no build of it for $(uname -s) $(uname -m): install it on the runner"; exit 1;;
+            esac
+            curl -fsSL --retry 3 -o "$bin/$tool.get" "$url"
+            echo "$sum  $bin/$tool.get" | sha256sum -c --quiet -
+            if [ "$tool" = gh ]; then tar -xzOf "$bin/gh.get" --wildcards '*/bin/gh' > "$bin/gh"; rm "$bin/gh.get"
+            else mv "$bin/$tool.get" "$bin/$tool"; fi
+            chmod +x "$bin/$tool"; echo "installed $tool from $url"
+          done
+      # The App's token is never handed to a downloaded tool: gh and jq are the runner's own
+      - name: gh and jq come with the runner
+        run: |
+          command -v gh >/dev/null && command -v jq >/dev/null || {
+            echo "::error::the runner lacks gh or jq: nothing posted. Install both in the runner's image; the App's token is not handed to a tool this job downloads"
+            exit 1; }
+      - name: the App's token, for this repository's checks
+        id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+      - name: post km/signoff on the judged head, while nothing it rests on changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.resolve.outputs.pr }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          HEAD: ${{ needs.decide.outputs.head }}
+          BASE_REF: ${{ needs.decide.outputs.base_ref }}
+          SEEN: ${{ needs.decide.outputs.seen }}
+          CONCLUSION: ${{ needs.decide.outputs.conclusion }}
+          TITLE: ${{ needs.decide.outputs.title }}
+          SUMMARY: ${{ needs.decide.outputs.summary }}
+          TEXT: ${{ needs.decide.outputs.text }}
+          AUTOMERGE: ${{ vars.KM_AUTOMERGE }}
+        run: |
+          set -euo pipefail
+          case "$CONCLUSION" in success|failure) ;; *) echo "::error::unexpected conclusion"; exit 1;; esac
+          # a failure is always posted on the judged head (it replaces an older success there); a success
+          # only while what decide judged holds: the pull request open at that head, into the default
+          # branch, and every review's id, state and text length, by id (km signoff's seen(): keep the
+          # two in step)
+          if [ "$CONCLUSION" = success ]; then
+            head="$(gh api "repos/$REPO/pulls/$PR" --jq 'select(.state == "open") | "\(.head.sha) \(.base.ref)"')" \
+              || { echo "::notice::could not read #$PR again: nothing posted"; exit 0; }
+            if [ "$head" != "$HEAD $DEFAULT" ] || [ "$BASE_REF" != "$DEFAULT" ]; then
+              echo "::notice::the head or the base of #$PR is not what decide judged: nothing posted"; exit 0
+            fi
+            reviews="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" | jq -sr 'add // []
+              | sort_by(.id) | map("\(.id):\(.state):\(.body // "" | length)") | join(",")')" \
+              || { echo "::notice::could not read the reviews of #$PR again: nothing posted"; exit 0; }
+            if [ "$HEAD $reviews" != "$(base64 -d <<<"$SEEN")" ]; then
+              echo "::notice::the head or the reviews of #$PR changed after the decision: nothing posted (the run of that change posts)"
+              exit 0
+            fi
+          fi
+          jq -n --arg sha "$HEAD" --arg c "$CONCLUSION" --arg t "$(base64 -d <<<"$TITLE")" \
+              --arg s "$(base64 -d <<<"$SUMMARY")" --arg x "$(base64 -d <<<"$TEXT")" \
+              '{name: "km/signoff", head_sha: $sha, status: "completed", conclusion: $c, output: {title: $t, summary: $s, text: $x}}' \
+            | GH_TOKEN="$CHECK_TOKEN" gh api -X POST "repos/$REPO/check-runs" --input - --jq '"posted km/signoff \(.conclusion) as check run \(.id)"'
+          # no workflow starts on a check: start automerge, which judges the pull request itself
+          if [ "$CONCLUSION" = success ] && [ "$AUTOMERGE" = 1 ]; then
+            gh workflow run automerge.yml -R "$REPO" --ref "$DEFAULT" -f pr="$PR" \
+              && echo "started automerge for #$PR" || echo "::warning::could not start automerge for #$PR"
+          fi

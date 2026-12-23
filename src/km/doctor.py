@@ -493,13 +493,14 @@ BRANCH_RULES = '[.branch_policies[] | if .type == "branch" then .name else "\\(.
 def check_environments(root: Path, repo: str) -> None:
     """A brain with mounts and the bump-mounted-pins workflow needs the environment that holds the
     workflow's app key, restricted to the default branch (the workflow's header says how to set it
-    up); the automerge workflow's optional App key, where that environment exists, the same. A note,
+    up); the automerge and signoff workflows' App keys, where those environments exist, the same. A note,
     since only a maintainer can fix it."""
     todo = [(name, if_missing) for name, if_missing, wanted in (
         ("mounted-pins", ("the mounted pins do not move",
                           "a maintainer sets it up as the top of .github/workflows/bump-mounted-pins.yml describes"),
          (root / ".gitmodules").is_file() and (root / ".github/workflows/bump-mounted-pins.yml").is_file()),
-        ("automerge", None, (root / ".github/workflows/automerge.yml").is_file())) if wanted]
+        ("automerge", None, (root / ".github/workflows/automerge.yml").is_file()),
+        ("signoff", None, (root / ".github/workflows/signoff.yml").is_file())) if wanted]
     if not todo or (res := ask(f"for the default branch of {repo}", "api", "--hostname", "github.com",
                                f"repos/{repo}", "--jq", ".default_branch", status="note")) is None:
         return
@@ -541,7 +542,8 @@ def check_environment(repo: str, name: str, if_missing: tuple[str, str] | None, 
 
 
 # km.init.TEAM's workflows, by name: km.init needs PyYAML, which km doctor runs without
-TEAM_WORKFLOWS = ("ci", "staleness", "main-guard", "approve-fork-ci", "review-request-guide", "automerge", "bump-mounted-pins")
+TEAM_WORKFLOWS = ("ci", "staleness", "main-guard", "approve-fork-ci", "review-request-guide", "automerge", "signoff",
+                  "signoff-review", "bump-mounted-pins")
 
 
 def check_runner(root: Path) -> tuple[str, bool] | None:

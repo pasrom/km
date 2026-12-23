@@ -26,7 +26,8 @@ bad or u.is_km_ci(w.joinpath("ci.yml").read_text(encoding="utf-8"), {setting(pat
 sys.exit(" ".join(bad) or None)' "$1" "$SHIPPED"; }
 # as122 DIR [ubuntu]: DIR's workflows as km 1.22.0 and 1.22.1 wrote them (the same files), pinned to this km;
 # with `ubuntu`, ci and staleness as an earlier km wrote them, without the KM_RUNNER line and the timeout
-as122(){ local n; for n in ci staleness $SHIPPED; do
+as122(){ local n; for n in ci staleness $SHIPPED; do   # a workflow km 1.22 did not ship is not there
+    [ -f "$REPO/tests/fixtures/team-1.22/$n.yml" ] || { rm -f "$1/$WF/$n.yml"; continue; }
     sed "s|<KM_SHA>|$KM_SHA|; s|<KM_VERSION>|$KM_REF|" "$REPO/tests/fixtures/team-1.22/$n.yml" > "$1/$WF/$n.yml"; done
   [ -z "${2:-}" ] || for n in ci staleness; do
     sed "s/runs-on: .*/runs-on: ubuntu-latest/; /timeout-minutes: 15/d" "$1/$WF/$n.yml" > "$1/$WF/$n.r" && mv "$1/$WF/$n.r" "$1/$WF/$n.yml"; done; }

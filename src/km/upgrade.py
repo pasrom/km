@@ -18,11 +18,12 @@
 - A team brain gets the main-guard workflow, the approve-fork-ci workflow (only where ci.yml is km's,
   but for its pins and branch name, since it approves fork runs of that workflow), the bump-mounted-pins
   workflow and its script, the review-request-guide workflow, the automerge workflow (only where ci.yml is
-  km's, since it merges on a green ci; off until the repository variable KM_AUTOMERGE is 1), and the pre-commit hooks that refuse a commit on main and a push to main,
+  km's, since it merges on a green ci; off until the repository variable KM_AUTOMERGE is 1), the signoff
+  and signoff-review workflows (off until the repository variable KM_SIGNOFF_APP_ID is set), and the pre-commit hooks that refuse a commit on main and a push to main,
   whichever it lacks, km's km-gen-index hook in its km entry once the target release has it, and its
   km ci workflow gets the `workflow_dispatch` trigger, so a workflow that opens a pull request with
   GITHUB_TOKEN can run the check on it. The bump-mounted-pins workflow and script, approve-fork-ci,
-  review-request-guide, automerge and main-guard are copies of km code: one that is still a version km shipped (its action pins aside) is replaced
+  review-request-guide, automerge, signoff, signoff-review and main-guard are copies of km code: one that is still a version km shipped (its action pins aside) is replaced
   by this km's, one the brain changed is left with a note.
 - Each accepted doc approved before km recorded what an approval covers (`approved_by` set, no
   `approved_digest`) gets the digest of its current content, once: when the brain moves from a km
@@ -101,7 +102,7 @@ OLD_COPIES = {
     ".pre-commit-config.yaml": ("pre-commit-config.template.yaml", {"8ef7f1ea977e2308", "d6819c5f6e97baa1"}),
 }
 # The km files a team brain carries as copies (the bump-mounted-pins job holding the app token must
-# not install km; the fixes of approve-fork-ci, review-request-guide, automerge and main-guard must reach every brain) ->
+# not install km; the fixes of approve-fork-ci, review-request-guide, automerge, signoff and main-guard must reach every brain) ->
 # shipped_hash of every version km shipped, the current one included (a test checks it): a copy that
 # is still one of them is replaced by the current template, an edited one is left with a note. The templates
 # are hashed with the runner placeholder, and a copy with the runner km wrote into it put back (shipped).
@@ -111,7 +112,9 @@ SHIPPED = {
     "team/approve-fork-ci.yml": {"accf1785f4710b4e", "70ad9729fd426ebd", "e10d6138ae696efb", "5f87b231aff97388", "bac7f4477dadece9", "b944e6b5358d92dd", "3cfa0718da35ba7c"},
     "team/review-request-guide.yml": {"e2a600682b732ddc", "1a0d3ea14f80d3e7", "bf78ce9ff5ddd127", "ef4d8ea39fff6662"},
     "team/main-guard.yml": {"c2896be807a78e55", "80921af35464658e", "75dee4df6004f801", "3b2cb3023b0b3131"},
-    "team/automerge.yml": {"ecae0d6c1aa0ed2a", "5803e8303b7cf540", "5ad6d46ffa325bc7", "7af086f2b99c3493", "dde68b9c6272983a", "de0b3cc467824c05", "9ee47ce4374f2938", "c61b4233e5119f6d", "9c4ff32ba808ba4c", "ad944c61e26500de"},
+    "team/automerge.yml": {"ecae0d6c1aa0ed2a", "5803e8303b7cf540", "5ad6d46ffa325bc7", "7af086f2b99c3493", "dde68b9c6272983a", "de0b3cc467824c05", "9ee47ce4374f2938", "c61b4233e5119f6d", "9c4ff32ba808ba4c", "ad944c61e26500de", "11e6297665ba2c16"},
+    "team/signoff.yml": {"83224c8c9c59a912"},
+    "team/signoff-review.yml": {"c30cc43f8fcabb6c"},
 }
 # approve-fork-ci versions that approved data endings only: the later ones approve any file but control
 # files, safe only beside km's ci and a km from 1.11.0 on, so upgrade does not widen one of these otherwise
@@ -587,6 +590,10 @@ def main() -> int:
                                 f"pull request whose docs are all at level ai by itself (km's README has the conditions), "
                                 f"once ci.yml pins km 1.20.0 or later; to merge with a GitHub App, so its merges start ci and main-guard on "
                                 f"main, see its header (KM_AUTOMERGE_APP)")
+                if tpl == "team/signoff.yml":
+                    done.append(f"{rel} does nothing until the repository variable KM_SIGNOFF_APP_ID names its GitHub App: then a "
+                                f"person's approval on GitHub signs off the docs at level human as the check km/signoff, which "
+                                f"automerge accepts; its header lists the setup (an App, the environment signoff, the people map)")
             elif tpl in SHIPPED and (copy := p.read_text(encoding="utf-8")) != new and (h := shipped_hash(copy)) != shipped_hash(new):
                 if shipped_hash(runner.unrendered(copy)) == shipped_hash(runner.unrendered(new)):   # this version, another runner
                     write_text(p, runner.rendered(copy, label))
