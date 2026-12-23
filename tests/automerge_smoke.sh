@@ -235,8 +235,10 @@ act(){ step act merge > "$T/act.sh"
   if [ -f "$F/comments.json" ]; then cp "$F/comments.json" "$F/issues_9_comments_per_page_100"
   else echo '[]' > "$F/issues_9_comments_per_page_100"; fi; rm -f "$F/writes"
   out="$(cd "$T" && PATH="$T/bin:$PATH" GH_TOKEN=gh-token GITHUB_OUTPUT=/dev/null REPO=o/r PR=9 DEFAULT=main HEAD="$HEAD" TIP="$BASE" \
-    MERGE="$1" COMMENT="$(printf '<!-- km:automerge -->\nwhy' | base64)" bash "$T/act.sh" 2>&1)"; rc=$?; }
+    REVIEWS="${REVIEWS:-}" MERGE="$1" COMMENT="$(printf '<!-- km:automerge -->\nwhy' | base64)" bash "$T/act.sh" 2>&1)"; rc=$?; }
 writes(){ cat "$F/writes" 2>/dev/null; }
+# bobs REVIEW...: the pull request's reviews (into the .N variant with N set)
+bobs(){ local IFS=,; printf '[%s]\n' "$*" > "$F/pulls_9_reviews_per_page_100${N:+.$N}"; }
 setup 30; act 1
 { [ "$rc" = 0 ] && writes | grep -q "^PUT pulls_9_merge .*\"merge_method\":\"rebase\".*\"sha\":\"$HEAD\"" \
   && writes | grep -q "^POST issues_9_comments .*Merged by the automerge workflow (rebase) at $HEAD"; } \
@@ -456,4 +458,84 @@ gate "''" "a decline is not the App's (it needs no key)" decide '{"vars":{"KM_AU
 gate "'automerge'" "the App's merge uses automerge" act '{"needs":{"decide":{"outputs":{"app":"1"}}}}' environment
 gate "''" "anything else uses none" act '{"needs":{"decide":{"outputs":{"app":""}}}}' environment
 out="$(cd "$T" && PATH="$T/bin:$PATH" km automerge o/r nine 2>&1)"; rc=$?; [ "$rc" = 2 ] && ok "a NUMBER that is not one is a usage error" || no "usage error (exit $rc)"
+# the human-approval bot: with --signoff-app, a doc at level human merges on that App's km/signoff
+# check on the head, which lists it as signed off (km signoff); a check of another App or a failure does not
+SO="commits_${HEAD}_check-runs_check_name_km%2Fsignoff_filter_all_per_page_100"
+# signoff_check APP CONCLUSION [DOC]: the km/signoff check run on the head, by App APP, listing DOC
+# (judged for PR, default branch and tip: META, default pull request 9 into main at BASE)
+signoff_check(){ local meta="${META:-}"; [ -n "$meta" ] || meta='{"pr":9,"base_ref":"main","base_sha":"'"$BASE"'"}'
+  jq -n --argjson app "$1" --arg c "$2" --arg doc "${3-product/a.md}" --argjson meta "$meta" \
+  '{check_runs: [{id: 9, status: "completed", conclusion: $c, app: {id: $app},
+    output: {text: ("```\n" + ($meta | tojson) + "\n" + ({doc: $doc, by: "Bob", initials: "BBB", review: 5} | tojson) + "\n```")}}]}' > "$F/$SO"
+  bobs '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","body":""}'; }
+setup 90; doc human; signoff_check 7 success; run --signoff-app 7
+[ "$rc" = 0 ] && [ "$out" = merge ] && ok "a doc at level human merges with the sign-off App's km/signoff success that lists it" || no "signoff merge (exit $rc: $out)"
+setup 91; doc human; signoff_check 8 success; blocks_so(){ out="$(cd "$T" && PATH="$T/bin:$PATH" km automerge o/r 9 --wait 0 --signoff-app 7 2>&1)"; rc=$?
+  if [ "$rc" = 1 ] && [ "$(grep -c '^- ' <<<"$out")" = 1 ] && grep -qE -- "^- $2" <<<"$out"; then ok "$1"; else no "$1 (exit $rc: $out)"; fi; }
+blocks_so "a km/signoff check by another App does not count" "no km/signoff check by the sign-off App on the head"
+setup 92; doc human; signoff_check 7 failure; blocks_so "a failed km/signoff does not merge" "the km/signoff check on the head is failure, not success"
+setup 93; doc human; signoff_check 7 success product/other.md; blocks_so "a km/signoff that does not list the doc does not merge" "km/signoff does not list product/a.md as signed off"
+setup 93b; doc human; META='{"pr":8,"base_ref":"main","base_sha":"'"$BASE"'"}' signoff_check 7 success
+blocks_so "a km/signoff given for another pull request does not count" "the km/signoff check on the head was not given for this pull request into main"
+setup 93c; doc human; META='{"pr":9,"base_ref":"other","base_sha":"'"$BASE"'"}' signoff_check 7 success
+blocks_so "a km/signoff given for another base branch does not count" "the km/signoff check on the head was not given for this pull request into main"
+setup 93d; doc human; META='{"pr":9,"base_ref":"main","base_sha":"'"$OTHER"'"}' signoff_check 7 success
+blocks_so "a km/signoff judged at a commit the tip does not descend from does not count" "the km/signoff check judged main at ccccccc, which its tip bbbbbbb does not descend from"
+# judged at an older tip: it holds while the default branch only moved on without touching the signed doc
+# moved PATH...: the default branch moved on from the judged commit (OTHER) to the tip, changing PATH...
+moved(){ printf '%s\n' "$@" | jq -Rs '{status: "ahead", files: [split("\n")[] | select(. != "") | {filename: .}]}' > "$F/compare_${OTHER}...${BASE}_per_page_1"; }
+older(){ setup "$1"; doc human; META='{"pr":9,"base_ref":"main","base_sha":"'"$OTHER"'"}' signoff_check 7 success; }
+older 93m; moved product/other.md; run --signoff-app 7
+[ "$rc" = 0 ] && [ "$out" = merge ] && ok "a km/signoff judged at an older tip merges when the default branch changed none of the pull request's paths since" || no "older tip, other path ($out)"
+older 93n; moved product/other.md product/a.md
+blocks_so "...not when it changed a signed doc since" "main changed product/a.md after the km/signoff check judged it at ccccccc"
+older 93q; sed -i.bak 's/"changed_files":1/"changed_files":2/' "$F/pulls_9"; moved product/a_media/t.csv
+jq '.files += [{filename: "product/a_media/t.csv", status: "modified", sha: "'"$OTHER"'"}]' "$F/compare_$BASE...${HEAD}_per_page_1" > "$F/x" && mv "$F/x" "$F/compare_$BASE...${HEAD}_per_page_1"
+blocks_so "...nor a file of the pull request that is no doc" "main changed product/a_media/t.csv after"
+older 93r; sed -i.bak 's/"changed_files":1/"changed_files":2/' "$F/pulls_9"; moved product/a_media/old.png
+jq '.files += [{filename: "product/a_media/new.png", previous_filename: "product/a_media/old.png", status: "renamed", sha: "'"$OTHER"'"}]' "$F/compare_$BASE...${HEAD}_per_page_1" > "$F/x" && mv "$F/x" "$F/compare_$BASE...${HEAD}_per_page_1"
+blocks_so "...nor the old path of a file the pull request renames" "main changed product/a_media/old.png after"
+older 93s; moved schema.local.yaml
+blocks_so "...nor a control file (the people map, the maintainers, the schema)" "main changed schema.local.yaml after"
+older 93t; moved product/other.md; echo '{"status":"diverged","files":[]}' > "$F/compare_${OTHER}...${BASE}_per_page_1"
+blocks_so "...and not when the tip does not descend from the judged commit" "the km/signoff check judged main at ccccccc, which its tip bbbbbbb does not descend from"
+setup 93e; doc human; META='{"x":1}' signoff_check 7 success
+blocks_so "a km/signoff without what it judged does not count" "the km/signoff check on the head was not given for this pull request"
+# the sign-off stands on the live review: still Bob's latest decisive one, approving with no text
+setup 93f; doc human; signoff_check 7 success; bobs '{"id":5,"user":{"login":"Bob"},"state":"DISMISSED","body":""}'
+blocks_so "a dismissed approval no longer signs off, whatever the check says" "the review 5 by Bob that signed off product/a.md is no longer its latest approval with no text"
+setup 93g; doc human; signoff_check 7 success; bobs '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","body":"only if"}'
+blocks_so "an approval edited to have text no longer signs off" "the review 5 by Bob that signed off"
+setup 93h; doc human; signoff_check 7 success; bobs '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","body":""}' '{"id":6,"user":{"login":"bob"},"state":"APPROVED","body":""}'
+blocks_so "an approval superseded by a later one of the same reviewer no longer signs off (the check names the old one)" "the review 5 by Bob that signed off"
+setup 93i; doc human; META='{"pr":9,"base_ref":"main","base_sha":"'"$BASE"'"}'; signoff_check 7 success
+jq -c '.check_runs[0].output.text |= sub(",\"review\":5"; "")' "$F/$SO" > "$F/x" && mv "$F/x" "$F/$SO"
+blocks_so "a check row without the review it rests on signs nothing off" "km/signoff does not list product/a.md as signed off"
+setup 93j; doc human; signoff_check 7 success; N=4 bobs '{"id":5,"user":{"login":"Bob"},"state":"DISMISSED","body":""}'
+blocks_so "a review dismissed while the checks were read: no merge" "a review a sign-off rests on changed while it was read"
+setup 93k; doc human; signoff_check 7 success; run --signoff-app 7 --github-output "$T/out93k"
+grep -qx 'reviews=5:Bob' "$T/out93k" && ok "--github-output names the reviews the merge rests on, for the act job" || no "reviews output ($(cat "$T/out93k"))"
+# a doc at level human moved: the check names a path, and whether its reviewer saw the move is not known
+setup 93l; doc human; signoff_check 7 success; cp "$F/git_blobs_$BLOB" "$F/contents_product_old.md_ref_$BASE"
+jq '.files[0] += {status: "renamed", previous_filename: "product/old.md"}' "$F/compare_$BASE...${HEAD}_per_page_1" > "$F/x" && mv "$F/x" "$F/compare_$BASE...${HEAD}_per_page_1"
+blocks_so "a moved doc at level human is the maintainer's, whatever km/signoff says" "the label does not count without a person: .*it moves product/old.md, a doc at level human, to product/a.md: a person merges"
+# the bot's own jobs on the head (signoff's resolve, decide, act) and its check are not checks of the
+# pull request: a failed or cancelled one does not block a merge (the check is judged where a doc needs it)
+setup 93o; checks "ci validate completed success" "signoff act completed failure" "signoff-review record completed cancelled" "automerge act in_progress -"
+jq '.check_runs += [{id: 99, name: "km/signoff", status: "completed", conclusion: "failure", check_suite: {id: 1}, app: {slug: "km-bot"}}]' \
+  "$F/commits_${HEAD}_check-runs_per_page_100" > "$F/x" && mv "$F/x" "$F/commits_${HEAD}_check-runs_per_page_100"; run
+[ "$rc" = 0 ] && [ "$out" = merge ] && ok "the sign-off bot's own jobs and its check do not block a level-ai merge" || no "bot checks ($out)"
+setup 93p; checks "ci validate completed success" "review-request-guide guide completed failure" "automerge act in_progress -"
+blocks "...another workflow's failed check still does" "the check review-request-guide/guide is fail"
+setup 94; doc human; echo '{"check_runs":[]}' > "$F/$SO"; blocks_so "a doc at level human without any km/signoff does not merge" "no km/signoff check by the sign-off App on the head"
+setup 95; doc human; signoff_check 7 success; touch "$F/$SO.fail"; blocks_so "an unreadable km/signoff does not merge" "the km/signoff check could not be read"
+setup 96; doc human; signoff_check 7 success; run
+grep -q "^- the label does not count without a person: set by its author, and product/a.md is at level human" <<<"$out" \
+  && ok "without --signoff-app the km/signoff check changes nothing (a doc at level human is the maintainer's)" || no "no signoff app ($out)"
+setup 97; signoff_check 7 failure; run --signoff-app 7
+[ "$rc" = 0 ] && ok "a pull request with docs at level ai only does not read km/signoff" || no "ai only with signoff app ($out)"
+setup 98; doc human; signoff_check 7 success; jq '.files[0].filename = "CLAUDE.md"' "$F/compare_$BASE...${HEAD}_per_page_1" > "$F/x" && mv "$F/x" "$F/compare_$BASE...${HEAD}_per_page_1"
+blocks_so "a control file is not merged, whatever km/signoff says" "the label does not count without a person: .*CLAUDE.md, a control file"
+run(){ out="$(cd "$T" && PATH="$T/bin:$PATH" km automerge o/r 9 --signoff-app x 2>&1)"; rc=$?; }; run
+[ "$rc" = 2 ] && ok "--signoff-app takes a numeric id" || no "--signoff-app usage ($rc)"
 summary automerge_smoke
