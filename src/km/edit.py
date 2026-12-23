@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from km.common import ROOT, SERVED_STATUS, SKIP, frontmatter, sent_back_left, split_frontmatter
+from km.common import ROOT, SERVED_STATUS, SKIP, frontmatter, sent_back_left, split_frontmatter, unread_reason
 from km.paths import write_text
 
 
@@ -56,7 +56,7 @@ def load_doc(doc: str, path: Path) -> Loaded | str:
         return f"{rel}: not UTF-8"
     fm, raw, body = split_frontmatter(text)
     if fm is None:
-        return f"{rel}: no frontmatter"
+        return f"{rel}: " + (f"frontmatter not read: {why}" if (why := unread_reason(text)) else "no frontmatter")
     return Loaded(path, rel, old, fm, raw, body)
 
 

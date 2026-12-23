@@ -47,7 +47,7 @@ import yaml
 
 from km.common import (APPROVAL_FIELDS, RETIRED_STATUS, ROOT, SCHEMA, SERVED_STATUS, brain_path, default_review_by,
                        md_named, off_roster, owners_of, owners_problem, review_by_default_problem, submodule_prefixes, under, unportable,
-                       unportable_part, yaml_reason)
+                       unportable_part, yaml_problem, yaml_reason)
 from km.edit import run_gate
 from km.paths import write_text
 
@@ -79,6 +79,8 @@ def split_fm(path: Path, name: str) -> tuple[dict, str]:
     end = next((i for i in range(1, len(lines)) if lines[i].rstrip() == "---"), None)
     if end is None:
         return {}, txt
+    if why := yaml_problem("\n".join(lines[1:end]), aliases=True):   # nested aliases would expand without end
+        raise Unparsable(f"the frontmatter of {name} is not read: {why}")
     try:
         fm = yaml.safe_load("\n".join(lines[1:end]))
     except (yaml.YAMLError, ValueError) as exc:   # ValueError: a date YAML cannot build (2026-02-30)

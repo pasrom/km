@@ -90,8 +90,8 @@ out="$(cd "$T" && km promote stub badfm.md --to bms/x.md 2>&1)"; rc=$?
 rm -f "$T/badfm.md"
 # nested YAML aliases in owner or in title (they expand without end when the field becomes text), a
 # nesting 3000 deep, one 1200 deep through 80 aliases of 15 levels each (RecursionError further on)
-# and an alias inside the list it names (a loop). validate names the doc and goes on, in a child
-# process with a timeout (kmt); a merge key (<<: *a) stays accepted
+# and an alias inside the list it names (a loop). validate, approve and promote name the doc and
+# go on, each in a child process with a timeout (kmt); a merge key (<<: *a) stays accepted
 mkdir -p "$T/al"
 printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner:\n%b---\nb\n' "$(alias_bomb)" > "$T/al/own.md"
 printf -- '---\ntype: concept\ntitle:\n%btimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: X\n---\nb\n' "$(alias_bomb)" > "$T/al/title.md"
@@ -116,6 +116,14 @@ out2="$(kmt validate --root "$T" "$T/al/self.md" "$T/al/long.md" "$T/al/status.m
   && grep -q "al/nodes.md - not read: YAML aliases that stand for more than 100000 nodes" <<< "$out2" && grep -q "al/undef.md - found undefined alias" <<< "$out2" \
   && grep -q "al/status.md - status=.yyyy*\.\.\.$" <<< "$out2" && [ "$(grep "al/status.md" <<< "$out2" | wc -c)" -lt 400 ] && ! grep -q "al/merged.md" <<< "$out" && ! grep -q Traceback <<< "$out"; } \
   && ok "validate names a doc with nested aliases in owner or title, nested 3000 deep, or 1200 deep through a chain of aliases, or an alias inside the list it names, or a long scalar or many empty lists through nested lists, as not read, at once; an undefined alias by the parser's words; a merge key passes; a long value is cut in the report" || no "validate alias bomb (rc=$rc: $out)"
+bad=""
+for d in own title; do
+  out="$(kmt approve --root "$T" "$T/al/$d.md" --by X 2>&1)"; rc=$?
+  { [ "$rc" = 1 ] && grep -q "^approve: REFUSED al/$d.md: frontmatter not read: YAML aliases" <<< "$out" && grep -q '^status: review$' "$T/al/$d.md"; } || bad+=" approve-$d($rc: $out)"
+  out="$(kmt promote --root "$T" "al-$d" "$T/al/$d.md" --folder bms 2>&1)"; rc=$?
+  { [ "$rc" = 2 ] && grep -q "REFUSED .*frontmatter of .*$d.md is not read: YAML aliases" <<< "$out" && [ ! -e "$T/bms/al-$d.md" ]; } || bad+=" promote-$d($rc: $out)"
+done
+[ -z "$bad" ] && ok "approve and promote refuse a doc with nested aliases in owner or title, name it, write nothing" || no "approve/promote alias bomb:$bad"
 rm -rf "$T/al"
 # fences the old reader accepted: an empty block, trailing spaces on the fences
 printf -- '---\n---\nempty fm body\n' > "$T/emptyfm.md"
