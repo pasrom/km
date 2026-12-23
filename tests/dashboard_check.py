@@ -641,6 +641,13 @@ for what, v, limit in (("60 KB of nested brackets", "---\ntitle: " + "[" * 30000
     check(got is None and took < limit, f"{what} in a frontmatter from a pull request is not read, at once ({got}, {took:.2f} s)")
 check(d.safe_facts("---\ntitle: " + "[" * 19 + "]" * 19 + "\n---\nbody\n") is not None and d.safe_facts(PAGE)["read"],
       "a nesting of MAX_DEPTH levels and a plain page are still read")
+wide = "---\ntitle: T\nowner: [" + ", ".join(["[BOB]"] * 25) + "]\n" + "".join(f"x{i}: {{a: [1]}}\n" for i in range(25)) + "---\nbody\n"
+check(d.safe_facts("---\ntitle: &t T\nowner: *t\n---\nbody\n") is None and d.safe_facts("---\nx: &t {a: 1}\n<<: *t\n---\nbody\n") is None,
+      "a page from a pull request with any YAML alias is not read, a harmless one and a merge key too")
+check(d.safe_facts(wide) is not None, "a block with 50 sibling collections at depth 2 and 3 is still read: the depth counts nesting, not collections")
+big = PAGE + "x" * common.MAX_TEXT
+check(d.safe_facts(big) is None and common.frontmatter_problem(big) == f"a doc over {common.MAX_TEXT} bytes",
+      "a page from a pull request over MAX_TEXT, its frontmatter small, is not read")
 # the local checkout ("Your pages", D4): nested aliases in owner or title are not read and named in a
 # note, at once (a child process with a timeout); a merge key (<<: *a) is still read there
 brain = Path(tempfile.mkdtemp())
