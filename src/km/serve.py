@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from km.common import (CUSTOMER_AUDIENCE, INTERNAL_AUDIENCE, ROOT, SERVED_STATUS, fm_text, is_article, plain,
-                       read, split_frontmatter, tracked_md)
+                       read, split_frontmatter, tracked_md, unread_reason)
 from km.paths import write_text
 
 OUT = ROOT / "dist" / "served"
@@ -37,10 +37,13 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     accepted: list[dict] = []
     skipped_bad_audience = 0
+    unread: list[str] = []
     for rel in tracked_md():
         if not is_article(rel):
             continue
-        fm, raw, body = split_frontmatter(read(rel))
+        fm, raw, body = split_frontmatter(text := read(rel))
+        if fm is None and unread_reason(text):
+            unread.append(rel)
         if not fm or fm.get("status") != SERVED_STATUS:
             continue
         audience = fm.get("audience", INTERNAL_AUDIENCE)
@@ -69,6 +72,9 @@ def main() -> int:
         "skipped_bad_audience": skipped_bad_audience,
     }
     write_text(OUT / "manifest.json", json.dumps(manifest, indent=2) + "\n")
+    if unread:
+        print(f"km serve: left out {len(unread)} doc(s) whose frontmatter is not read "
+              f"(`km validate` says why): {', '.join(unread)}", file=sys.stderr)
     print(f"served: internal={len(accepted)} customer={len(customer)} "
           f"(bad-audience skipped {skipped_bad_audience}) -> {OUT.relative_to(ROOT)}")
     return 0
