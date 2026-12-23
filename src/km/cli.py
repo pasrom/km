@@ -9,7 +9,7 @@ local results match CI; `KM_LOCAL=1` keeps this km. When that is not possible (n
 movable tag instead of a commit, workflows that disagree) it runs this km and says so. A command,
 option or positional argument the pinned km lacks (SINCE, OPTION_SINCE, ARGS_SINCE) stops with a
 call to `km upgrade` instead. A hook pinned apart from CI gets a note. `init`, `upgrade`, `doctor`,
-`list`, `sync`, `search`, `ready`, `automerge` and `dashboard` (NO_PIN_CHECK) always run this km: they write the pins, check the km that
+`list`, `sync`, `search`, `ready`, `automerge`, `signoff` and `dashboard` (NO_PIN_CHECK) always run this km: they write the pins, check the km that
 runs, only read, or act on the clone.
 """
 from __future__ import annotations
@@ -45,10 +45,11 @@ COMMANDS = {
     "search": ("km.search", "`search TERM...`: search the docs and open pull requests of the brain and its mounts, with coverage"),
     "ready": ("km.ready", "`ready REPO N`: whether a pull request's km:ready label counts (the review queue)"),
     "automerge": ("km.automerge", "`automerge REPO N`: whether the automerge workflow may merge a pull request"),
+    "signoff": ("km.signoff", "`signoff REPO N`: whether a person's approval on GitHub signs off a pull request's docs"),
     "dashboard": ("km.dashboard", "a static HTML page of what waits for a person: PRs to act on, PRs waiting on others, own pages"),
 }
 # they write the pins, check the km that is running, only read, or act on the clone, not the content
-NO_PIN_CHECK = {"init", "upgrade", "doctor", "list", "sync", "search", "ready", "automerge", "dashboard"}
+NO_PIN_CHECK = {"init", "upgrade", "doctor", "list", "sync", "search", "ready", "automerge", "signoff", "dashboard"}
 SINCE = {"repin": "v1.4.0", "cite": "v1.8.0", "cites": "v1.8.0"}   # commands an older pinned km does not have
 OPTION_SINCE = {("repin", "--cites"): "v1.8.0", ("validate", "--signoff-since"): "v1.12.0"}   # options it does not have
 ARGS_SINCE = {"demote": "v1.11.0"}                                  # positional args it ignores (no option there takes a value)

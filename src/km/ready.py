@@ -116,6 +116,29 @@ def lines(*args: str) -> list | None:
     return None if text is None else json_lines(text)
 
 
+# timeline events of a base change (approve-fork-ci's jq lists the same)
+BASE_CHANGES = ("base_ref_changed", "automatic_base_change_succeeded", "automatic_base_change_failed")
+ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+
+def base_changes(repo: str, number: str) -> list[str] | None:
+    """When the pull request's base was changed (ISO times, oldest first); None when the timeline or a
+    time could not be read."""
+    events = ", ".join(f'"{e}"' for e in BASE_CHANGES)
+    got = lines("api", "--paginate", f"repos/{repo}/issues/{number}/timeline?per_page=100", "--jq",
+                f".[] | select(.event | IN({events})) | .created_at | tojson")
+    if got is None or not all(isinstance(t, str) and ISO.fullmatch(t) for t in got):
+        return None
+    return sorted(got)
+
+
+def index_skipped(path: str, schema: dict) -> bool:
+    """Whether PATH is an index under the schema's index_skip_prefixes, which gen-index skips, so nothing
+    checks its list."""
+    skip = tuple(x for x in (schema.get("index_skip_prefixes") or []) if isinstance(x, str))
+    return is_index(path) and path.startswith(skip)
+
+
 def base_schema(repo: str, base: str) -> dict | None:
     """The brain's merged schema at the base commit (the overlay km reads there, as validate.schema_at):
     km's base schema alone where GitHub answers 404 for each overlay name; None where an overlay could
@@ -263,7 +286,6 @@ def by_level(repo: str, number: str, head: str | None, pr: dict, events: list, m
     schema = base_schema(repo, base)
     if schema is None:
         return False, "schema.local.yaml at the base could not be read"
-    index_skip = tuple(x for x in (schema.get("index_skip_prefixes") or []) if isinstance(x, str))   # gen-index skips them
     terms = terms_file(schema)
     docs, paths = [], set()                         # first every check without a read, then the reads
     for f in files:
@@ -286,7 +308,7 @@ def by_level(repo: str, number: str, head: str | None, pr: dict, events: list, m
             return False, f"it removes {printable(path)}"
         if (is_index(path) or is_index(old)) and old != path:
             return False, f"it moves {printable(old)} to {printable(path)}, and a moved index counts as level human"
-        if is_index(path) and path.startswith(index_skip):
+        if index_skipped(path, schema):
             return False, f"{printable(path)} is an index under index_skip_prefixes, whose list nothing checks: level human"
         docs.append((path, f.get("sha"), None if status == "added" else old))
     if not docs:

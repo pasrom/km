@@ -36,6 +36,7 @@ jobs:
       - run: bash tests/dashboard_smoke.sh
       - run: bash tests/search_smoke.sh
       - run: bash tests/automerge_smoke.sh
+      - run: bash tests/signoff_check_smoke.sh
       - run: bash tests/signoff_smoke.sh
       - run: bash tests/skill_smoke.sh
       - run: bash tests/hook_smoke.sh
