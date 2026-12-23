@@ -1,0 +1,23 @@
+# Shipped by km (`km init --team` or `km upgrade`); km upgrade replaces it while it is unchanged; once
+# changed it is owned by this repo.
+name: signoff-review
+
+# The trigger of the signoff workflow, nothing more: a review submitted, edited or dismissed starts this
+# run, and its start (requested, also while a fork's run waits for "Approve and run") starts signoff from
+# the default branch, which reads the pull request again and decides. This run gets no token
+# permissions and no secrets and runs no step that reads the event; a fork's pull request runs its own
+# copy of this file, which may change it, so signoff trusts nothing from it but the head commit it names.
+# It does nothing until the repository variable KM_SIGNOFF_APP_ID is set (see signoff.yml).
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  record:
+    if: vars.KM_SIGNOFF_APP_ID != ''
+    runs-on: <RUNNER>
+    timeout-minutes: 1
+    steps:
+      - run: echo "a review event; the signoff workflow decides"

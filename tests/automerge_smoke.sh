@@ -243,6 +243,18 @@ setup 30; act 1
 { [ "$rc" = 0 ] && writes | grep -q "^PUT pulls_9_merge .*\"merge_method\":\"rebase\".*\"sha\":\"$HEAD\"" \
   && writes | grep -q "^POST issues_9_comments .*Merged by the automerge workflow (rebase) at $HEAD"; } \
   && ok "act merges by rebase with the judged head sha, then says so" || no "act merges ($out; $(writes))"
+setup 30b; bobs '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","body":""}' '{"id":7,"user":{"login":"Carol"},"state":"COMMENTED","body":"x"}'
+REVIEWS=5:Bob act 1; writes | grep -q "^PUT pulls_9_merge" && ok "act: a sign-off's review still standing, it merges" || no "act live review ($out; $(writes))"
+setup 30c; bobs '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","body":""}' '{"id":6,"user":{"login":"Bob"},"state":"DISMISSED","body":""}'
+REVIEWS=5:Bob act 1; { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act: a sign-off's review dismissed after decide, nothing merged" || no "act dismissed ($out; $(writes))"
+setup 30d; bobs '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","body":"but"}'
+REVIEWS=5:Bob act 1; { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act: a sign-off's review edited to have text after decide, nothing merged" || no "act edited ($out; $(writes))"
+setup 30e; bobs '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","body":""}' '{"id":8,"user":{"login":"BOB"},"state":"APPROVED","body":""}'
+REVIEWS=5:Bob act 1; { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act: a sign-off's review superseded after decide, nothing merged" || no "act superseded ($out; $(writes))"
+kmpy -c 'import sys, yaml
+cond = yaml.safe_load(open(sys.argv[1]))["jobs"]["resolve"]["if"]
+assert "vars.KM_BOTS_OFF != '"'"'1'"'"'" in cond, cond' "$REPO/src/km/templates/team/automerge.yml" \
+  && ok "KM_BOTS_OFF=1 stops automerge itself, level ai too (every later job needs resolve)" || no "automerge kill switch"
 setup 31; act ""; { [ "$rc" = 0 ] && ! writes | grep -q "^PUT" && writes | grep -q '^POST issues_9_comments .*why'; } \
   && ok "act on a declined verdict posts decide's comment and merges nothing" || no "act declined ($out; $(writes))"
 setup 32; sed -i.bak 's/"merged":false/"merged":true/; s/"state":"open"/"state":"closed"/' "$F/pulls_9"; act 1
@@ -391,6 +403,10 @@ setup 85g; printf '"""km."""\n\n__version__ = "1.20.0"\n' > "$F/$INIT"; gate_pin
 setup 86g; printf '__version__ = "1.19.0"\n' > "$F/$INIT"; gate_pin skip "a bare pin whose __init__.py says 1.19.0 is refused" "      - uses: pasrom/km@$K1\n"
 setup 87g; gate_pin skip "a bare pin whose __init__.py cannot be read is refused" "      - uses: pasrom/km@$K1\n"
 setup 88g; printf '__version__ = "1.20.0"\n' > "$F/$INIT"; gate_pin skip "the comment wins over __init__.py" "      - uses: pasrom/km@$K1 # v1.19.0\n"
+# with the sign-off App's id set, the gate needs the km that has --signoff-app
+setup 89g; SIGNOFF_APP=7 pin "      - uses: pasrom/km@$K1 # v1.27.0\n"
+grep -q "automerge needs km 1.28.0 or later" <<<"$out" && [ -z "$got" ] && ok "version gate: with KM_SIGNOFF_APP_ID, km 1.28.0 or later" || no "signoff version gate ($out; $got)"
+setup 89h; SIGNOFF_APP=7 gate_pin run "with KM_SIGNOFF_APP_ID a pin of km 1.28.0 runs" "      - uses: pasrom/km@$K1 # v1.28.0\n"
 # the requirement is stated once, as need= in the pin step: the header, the README and km upgrade's note
 # name that version (a release's version bump must not move it)
 kmpy - "$REPO" <<'PY2' && ok "the header, the README and km upgrade name the version gate's km" || no "a requirement sentence names another km than the version gate"

@@ -189,4 +189,46 @@ grep -qx post= "$T/out22" && ok "a closed pull request posts nothing" || no "clo
 run(){ out="$(cd "$T" && PATH="$T/bin:$PATH" km signoff o/r 9x 2>&1)"; rc=$?; }; run
 [ "$rc" = 2 ] && ok "a NUMBER that is not one is a usage error" || no "usage ($rc)"
 
+# --- the workflow's scripts (signoff.yml): resolve finds the pull request, act posts only what decide judged ---
+wstep(){ kmpy -c 'import sys, yaml; steps = yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["steps"]
+print(next(s["run"] for s in steps if s.get("name", "").startswith(sys.argv[3])))' "$REPO/src/km/templates/team/signoff.yml" "$@"; }
+wstep resolve "the pull request" > "$T/resolve.sh"; wstep act "post km/signoff" > "$T/act.sh"
+resolve(){ rm -f "$T/gho"; out="$(cd "$T" && PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/gho" REPO=o/r EVENT="$1" NUMBER="${2:-}" SHA="$HEAD" bash "$T/resolve.sh" 2>&1)"; rc=$?
+  got="$(cat "$T/gho" 2>/dev/null)"; }
+setup 30; openprs '{"number":9,"head":{"sha":"'"$HEAD"'"}}' '{"number":8,"head":{"sha":"'"$OLD"'"}}'; resolve workflow_run
+[ "$rc" = 0 ] && [ "$got" = pr=9 ] && ok "resolve: the one open pull request whose head the review run names (whatever head repository the run names)" || no "resolve ($out; $got)"
+setup 31; openprs '{"number":9,"head":{"sha":"'"$HEAD"'"}}' '{"number":8,"head":{"sha":"'"$HEAD"'"}}'; resolve workflow_run
+[ "$rc" = 0 ] && [ "$got" = pr=8 ] && ok "resolve: two open pull requests with that head, one judged (km signoff then posts a failure)" || no "resolve two ($got)"
+setup 31b; openprs; resolve workflow_run; [ "$rc" = 0 ] && [ -z "$got" ] && ok "resolve: no open pull request with that head, nothing to do" || no "resolve none ($got)"
+setup 32; resolve workflow_dispatch '9;x'; [ "$rc" = 0 ] && [ -z "$got" ] && ok "resolve: a number that is none, nothing posted" || no "resolve bad number ($got)"
+setup 33; resolve pull_request_target 9; [ "$got" = pr=9 ] && ok "resolve: a push to the pull request names it" || no "resolve push ($got)"
+# act CONCLUSION: act's script with decide's outputs as `km signoff --github-output` wrote them to $T/gho
+act(){ local v; v(){ sed -n "s/^$1=//p" "$T/gho"; }
+  out="$(cd "$T" && PATH="$T/bin:$PATH" GH_TOKEN=gh-token CHECK_TOKEN=app-token REPO=o/r PR=9 DEFAULT=main HEAD="$(v head)" BASE_REF="$(v base_ref)" SEEN="$(v seen)" \
+    CONCLUSION="${1:-$(v conclusion)}" TITLE="$(v title)" SUMMARY="$(v summary)" TEXT="$(v text)" AUTOMERGE="${AUTOMERGE-1}" bash "$T/act.sh" 2>&1)"; rc=$?; }
+decided(){ blobs; rm -f "$T/gho"; (cd "$T" && PATH="$T/bin:$PATH" km signoff o/r 9 --github-output "$T/gho" >/dev/null 2>&1); rm -f "$F"/*.reads; }
+setup 34; reviews '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","commit_id":"'"$HEAD"'","body":""}' \
+  '{"id":7,"user":{"login":"Carol"},"state":"COMMENTED","commit_id":"'"$HEAD"'","body":"sch\u00f6n \ud834\udd1e"}'
+decided; act
+{ [ "$rc" = 0 ] && grep -q '^POST check-runs .*"name":"km/signoff","head_sha":"'"$HEAD"'","status":"completed","conclusion":"success".* token=app-token$' "$F/writes" \
+  && grep -q '"text":"```\\n{\\"pr\\": 9, .*\\n{\\"doc\\": \\"product/a.md\\"' "$F/writes" && grep -q "^workflow workflow run automerge.yml -R o/r --ref main -f pr=9 token=gh-token$" "$F/writes"; } \
+  && ok "act: what decide judged is unchanged (km signoff's seen and the script agree, text with characters beyond ASCII too), so it posts with the App's token and starts automerge" \
+  || no "act posts ($out; $(cat "$F/writes" 2>/dev/null))"
+setup 35; decided; reviews '{"id":5,"user":{"login":"Bob"},"state":"DISMISSED","commit_id":"'"$HEAD"'","body":""}'; act
+[ "$rc" = 0 ] && [ ! -e "$F/writes" ] && grep -q "changed after the decision" <<<"$out" && ok "act: a review changed after the decision, nothing posted" || no "act review changed ($out)"
+setup 36; decided; sed -i.bak "s/\"sha\":\"$HEAD\"/\"sha\":\"$OLD\"/" "$F/pulls_9"; act
+[ "$rc" = 0 ] && [ ! -e "$F/writes" ] && ok "act: a push after the decision, nothing posted" || no "act head moved ($out)"
+setup 36b; decided; sed -i.bak 's/"ref":"main"/"ref":"feature"/' "$F/pulls_9"; act
+[ "$rc" = 0 ] && [ ! -e "$F/writes" ] && grep -q "head or the base of #9 is not what decide judged" <<<"$out" && ok "act: a base changed after the decision, nothing posted" || no "act base changed ($out)"
+setup 36c; decided; sed -i.bak "s/$HEAD/$OLD/" "$F/pulls_9"; act failure
+[ "$rc" = 0 ] && grep -q '^POST check-runs .*"conclusion":"failure"' "$F/writes" && ok "act: a failure is posted on the judged head even when the pull request moved on (it replaces an older success)" || no "act failure moved ($out)"
+setup 36d; openprs '{"number":9,"head":{"sha":"'"$HEAD"'"}}' '{"number":8,"head":{"sha":"'"$HEAD"'"}}'; decided; act
+[ "$rc" = 0 ] && grep -q '^POST check-runs .*"conclusion":"failure".*same head commit' "$F/writes" && ok "act: a shared head's failure is posted" || no "act shared head ($out; $(cat "$F/writes" 2>/dev/null))"
+setup 36e; touch "$F/pulls_9_comments_per_page_100.fail"; decided; act
+[ "$rc" = 0 ] && grep -q '^POST check-runs .*"conclusion":"failure"' "$F/writes" && ok "act: a decide that could not read posts a failure" || no "act unreadable ($out; $(cat "$F/writes" 2>/dev/null))"
+setup 37; decided; act failure
+{ [ "$rc" = 0 ] && grep -q '"conclusion":"failure"' "$F/writes" && ! grep -q '^workflow' "$F/writes"; } && ok "act: a failure is posted and starts no automerge" || no "act failure ($(cat "$F/writes"))"
+setup 38; decided; AUTOMERGE= act; ! grep -q '^workflow' "$F/writes" && ok "act: without KM_AUTOMERGE=1 it starts no automerge" || no "act no automerge"
+setup 39; decided; act bogus; [ "$rc" = 1 ] && [ ! -e "$F/writes" ] && ok "act: a conclusion other than success or failure posts nothing" || no "act bogus ($rc)"
+
 summary signoff_check_smoke
