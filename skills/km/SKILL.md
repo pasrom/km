@@ -82,10 +82,10 @@ A `brains/<name>/` submodule is a **read-only, pinned mirror**: query it, cite i
 
 - **Read / cite** → the mounted submodule (pinned); a `[name@hash]` citation names a commit everyone can resolve.
 - **Occasional correction** to a foreign brain → the throwaway-clone `brain fix` flow (`${CLAUDE_SKILL_DIR}/reference/brains.md`).
-- **You are a PRIMARY author** of a brain (a team brain you feed regularly) → do NOT author it through a submodule. Keep a **standalone clone** of that brain and work there: `git switch -c <ticket>` for one change, or `git worktree add ../<brain>-<ticket> -b <ticket>` for two at once. Merges land in the brain's own repo; a personal brain only *reads* it (mounted, or the sibling clone).
+- **You are a primary author** of a brain (a team brain you feed regularly) → do not author it through a submodule. Keep a **standalone clone** of that brain and work there: `git switch -c <ticket>` for one change, or `git worktree add ../<brain>-<ticket> -b <ticket>` for two at once. Merges land in the brain's own repo; a personal brain only *reads* it (mounted, or the sibling clone).
 - **Contribute without write access** (READ on a shared/team brain) → `contribute @<name>` (`${CLAUDE_SKILL_DIR}/reference/brains.md`): the throwaway-clone + PR (fork PR if read-only) flow, with the doc gated by the target brain's rules.
 
-Where a brain you author **itself mounts brains**, a fresh linked worktree has EMPTY submodule dirs until `km sync`.
+Where a brain you author **itself mounts brains**, a fresh linked worktree has empty submodule dirs until `km sync`.
 
 ## Search strategy
 
