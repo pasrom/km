@@ -28,7 +28,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from km import ownership
-from km.common import INDEX_SKIP, ROOT, SKIP, fm_text, folder_of, is_article, read, split_frontmatter, tracked_md
+from km.common import INDEX_SKIP, ROOT, SKIP, fm_text, folder_of, is_article, read, split_frontmatter, tracked_md, unread_reason
 from km.paths import git, write_text
 
 _MARK = re.compile(r"(?m)^## Documents[ \t]*$")
@@ -54,8 +54,13 @@ def scaffolds(idx_path: str) -> tuple[str, ...]:
     return tuple(t.format(leaf=folder.rsplit("/", 1)[-1], folder=folder) for t in SCAFFOLDS)
 
 
+UNREAD: set[str] = set()   # listed docs whose frontmatter is not read (common.unread_reason), named by main
+
+
 def _entry(path: str, link: str, fallback: str) -> str:
-    fm, raw, _ = split_frontmatter(read(path))
+    fm, raw, _ = split_frontmatter(text := read(path))
+    if fm is None and unread_reason(text):
+        UNREAD.add(path)
     # As written: YAML reads `title: 1.10` as 1.1 and km validate takes it; a block scalar has line
     # breaks, which would split the list entry.
     title, desc = (" ".join((fm_text(fm or {}, raw, k) or "").splitlines()) for k in ("title", "description"))
@@ -176,6 +181,9 @@ def main() -> int:
         print(f"km gen-index: {ownership.FILE}: {why}")
         return 1
     changed, unindexed, created = regenerate(check, create=True, stage=not hook)
+    if UNREAD:
+        print(f"km gen-index: the frontmatter of {len(UNREAD)} doc(s) is not read, listed by file name "
+              f"(`km validate` says why): {', '.join(sorted(UNREAD))}", file=sys.stderr)
     # the ownership table: a commit under the hook fails on its rewrite, like pre-commit on any modified file
     owned = conv is not None and (new := ownership.render(conv, ROOT)) is not None and new != conv
     if owned:
