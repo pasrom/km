@@ -89,13 +89,9 @@ Where a brain you author **itself mounts brains**, a fresh linked worktree has e
 
 ## Search strategy
 
-For a question, first run `km search <terms>` (key words plus synonyms in the brain's languages; `@<name>` of a brain → `--brain <name>`), then read its hits and widen with the steps below; its coverage lines go under gaps.
+For a question, first run `km search <terms>` (key words plus synonyms in the brain's languages; `@<name>` of a brain → `--brain <name>`), then read its hits; its coverage lines go under gaps. Where the hits are thin, widen through the folders' `_index.md` files and the `related:` / `supersedes:` links. Skip `status: obsolete/superseded` docs unless asked.
 
-1. Frontmatter tags (skip `status: obsolete/superseded` unless asked). A question about the docs themselves (a folder's contents, what waits for sign-off, overdue reviews) is one `km list` call, not a read per file: `km list <folder>`; waiting for a person's sign-off: `--status review --signoff human`; overdue: `--status accepted --due today`; also `--tag X`, `--fields path,title,owner`, `--json`. A mounted brain: `km list --root <its folder>`.
-2. Folder structure + `_index.md` files
-3. H1/H2 headings scan, read matching files
-4. Grep synonyms
-5. Follow `related:` / `supersedes:` cross-references
+A question about the docs themselves (a folder's contents, what waits for sign-off, overdue reviews) is one `km list` call, not a read per file: `km list <folder>`; waiting for a person's sign-off: `--status review --signoff human`; overdue: `--status accepted --due today`; also `--tag X`, `--fields path,title,owner`, `--json`. A mounted brain: `km list --root <its folder>`.
 
 Response: summary, sources (with paths), recency, gaps (km search coverage), related topics.
 
