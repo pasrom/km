@@ -125,6 +125,35 @@ for d in own title; do
 done
 [ -z "$bad" ] && ok "approve and promote refuse a doc with nested aliases in owner or title, name it, write nothing" || no "approve/promote alias bomb:$bad"
 rm -rf "$T/al"
+# a value YAML cannot build (PyYAML raises KeyError, IndexError, AttributeError, OverflowError) and an
+# integer too long for Python to turn into text: validate names each and goes on, approve and promote
+# refuse it by name, write nothing
+mkdir -p "$T/yv"
+i=0; for v in '!!bool maybe' '!!int ""' '!!timestamp foo' "$(printf '1:%.0s' {1..300})1.0" "0x$(printf 'F%.0s' {1..6000})" "!!int \"0x$(printf 'F%.0s' {1..6000})\""; do
+  i=$((i + 1)); printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: X\nx-v: %s\n---\nb\n' "$v" > "$T/yv/v$i.md"
+done
+out="$(kmt validate --root "$T" "$T/yv/v1.md" "$T/yv/v2.md" "$T/yv/v3.md" "$T/yv/v4.md" 2>&1)"; rc=$?
+out2="$(kmt validate --root "$T" "$T/yv/v5.md" "$T/yv/v6.md" 2>&1)"; rc2=$?
+{ [ "$rc" = 1 ] && [ "$rc2" = 1 ] && grep -q "4 x unparseable" <<< "$out" && grep -q "yv/v1.md - a value YAML cannot build (KeyError)" <<< "$out" \
+  && grep -q "yv/v2.md - a value YAML cannot build (IndexError)" <<< "$out" && grep -q "yv/v3.md - a value YAML cannot build (AttributeError)" <<< "$out" \
+  && grep -q "yv/v4.md - a value YAML cannot build (OverflowError)" <<< "$out" && grep -q "yv/v5.md - not read: an integer of more than 3000 characters" <<< "$out2" \
+  && grep -q "yv/v6.md - not read: an integer of more than 3000 characters" <<< "$out2" \
+  && ! grep -q Traceback <<< "$out$out2"; } \
+  && ok "validate names a value YAML cannot build (!!bool maybe, !!int \"\", !!timestamp foo, a long sexagesimal) and an integer of 6000 hex digits, plain or tagged !!int, as unparseable, no traceback" \
+  || no "validate unbuildable value (rc=$rc/$rc2: $out $out2)"
+bad=""
+for d in v1 v5; do
+  out="$(kmt approve --root "$T" "$T/yv/$d.md" --by X 2>&1)"; rc=$?
+  { [ "$rc" = 1 ] && grep -q "^approve: REFUSED yv/$d.md: frontmatter not read: " <<< "$out" && grep -q '^status: review$' "$T/yv/$d.md"; } || bad+=" approve-$d($rc: $out)"
+  out="$(kmt promote --root "$T" "yv-$d" "$T/yv/$d.md" --folder bms 2>&1)"; rc=$?
+  { [ "$rc" = 2 ] && grep -q "REFUSED .*frontmatter of .*$d.md \(does not parse\|is not read\)" <<< "$out" && [ ! -e "$T/bms/yv-$d.md" ]; } || bad+=" promote-$d($rc: $out)"
+done
+printf -- '---\ntype: [concept]\ntitle: t\nauthor: X\n---\nb\n' > "$T/yv/type.md"
+out="$(kmt promote --root "$T" yv-type "$T/yv/type.md" --folder bms 2>&1)"; rc=$?
+{ [ "$rc" = 2 ] && grep -q "REFUSED .*type \['concept'\] not in the schema enum" <<< "$out" && [ ! -e "$T/bms/yv-type.md" ]; } || bad+=" promote-type($rc: $out)"
+[ -z "$bad" ] && ok "approve and promote refuse a value YAML cannot build or a long integer by name, promote a type that is a list, and write nothing" \
+  || no "approve/promote unbuildable value:$bad"
+rm -rf "$T/yv"
 # fences the old reader accepted: an empty block, trailing spaces on the fences
 printf -- '---\n---\nempty fm body\n' > "$T/emptyfm.md"
 km promote --root "$T" empty-fm "$T/emptyfm.md" --folder bms --type note --author X >/dev/null 2>&1

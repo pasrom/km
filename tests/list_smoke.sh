@@ -98,6 +98,18 @@ out="$(cd "$T" && kmt list al --all --json --fields path,owner 2>&1)"; rc=$?
 { [ "$rc" = 0 ] && grep -q '"al/title.md"' <<< "$out" && grep -q "listed without fields" <<< "$out"; } \
   && ok "...and with --all it is listed without fields" || no "alias bomb --all ($rc: $out)"
 git -C "$T" rm -rq --cached al && rm -rf "$T/al"
+# a value YAML cannot build (PyYAML raises KeyError, IndexError, AttributeError, OverflowError) and an
+# integer too long for Python to turn into text: named as not parsed, no traceback
+mkdir -p "$T/yv"; i=0
+for v in '!!bool maybe' '!!int ""' '!!timestamp foo' "$(printf '1:%.0s' {1..300})1.0" "0x$(printf 'F%.0s' {1..6000})"; do
+  i=$((i + 1)); printf -- '---\ntitle: t\nstatus: review\nowner: %s\n---\nbody\n' "$v" > "$T/yv/v$i.md"
+done
+git -C "$T" add yv
+out="$(cd "$T" && kmt list yv --all --json --fields path,owner 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -q "5 doc(s) whose frontmatter does not parse, e.g. yv/v1.md, listed without fields" <<< "$out" && ! grep -q Traceback <<< "$out"; } \
+  && ok "a value YAML cannot build (!!bool maybe, !!int \"\", !!timestamp foo, a long sexagesimal) or an integer of 6000 hex digits is named as not parsed" \
+  || no "unbuildable value ($rc: $out)"
+git -C "$T" rm -rq --cached yv && rm -rf "$T/yv"
 printf -- '---\ntitle: k\nvalid_for: {1: a, "1": b}\n---\nbody\n' > "$T/c/keys.md"; git -C "$T" add c/keys.md
 L c/keys.md --fields valid_for --json
 kmpy -c 'import json, sys; sys.exit(json.load(sys.stdin) != [{"valid_for": {"!int 1": "a", "!str 1": "b"}}])' <<< "$out" \

@@ -83,7 +83,7 @@ def split_fm(path: Path, name: str) -> tuple[dict, str]:
         raise Unparsable(f"the frontmatter of {name} is not read: {why}")
     try:
         fm = yaml.safe_load("\n".join(lines[1:end]))
-    except (yaml.YAMLError, ValueError) as exc:   # ValueError: a date YAML cannot build (2026-02-30)
+    except Exception as exc:   # noqa: BLE001 - a value YAML cannot build: a date (ValueError), `!!bool maybe` (KeyError)
         raise Unparsable(f"the frontmatter of {name} does not parse: {yaml_reason(exc, 2)}") from None
     if fm is not None and not isinstance(fm, dict):
         raise Unparsable(f"the frontmatter of {name} is not a mapping of fields")
@@ -285,7 +285,7 @@ def main() -> int:
             print("promote: REFUSED — no type; pass --type or give the source frontmatter a type.")
             return 2
         allowed = type_enum()
-        if allowed and doctype not in allowed:
+        if not isinstance(doctype, str) or allowed and doctype not in allowed:   # a list or a mapping is no type
             print(f"promote: REFUSED — type {doctype!r} not in the schema enum ({', '.join(sorted(allowed))}).")
             return 2
         author = _nz(a.author) or _nz(src_fm.get("author"))   # a list/blank author never counts
