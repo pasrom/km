@@ -134,6 +134,16 @@ out="$(cd "$GI" && km gen-index 2>&1)"; rc=$?
   && ok "gen-index: a number or date title, a block-scalar title or description, a number as written" || no "gen-index: non-string title ($rc: $out; $(cat "$GI/f/_index.md"))"
 out="$(cd "$GI" && git add -A && km gen-index --check 2>&1)"; rc=$?
 [ "$rc" = 0 ] && ok "gen-index --check: a number or date title" || no "gen-index --check: non-string title ($rc: $out)"
+# nested YAML aliases in a title (they expand without end when it becomes text): gen-index lists the
+# doc under its file name, and serve leaves the accepted doc out, at once (kmt: a child process with
+# a timeout), as for a frontmatter that does not parse; a title from a merge key is still listed
+printf -- '---\ntype: note\ntitle:\n%btimestamp: 2026-08-26\nauthor: X\nstatus: accepted\naudience: internal\ntags: [t]\n---\nbody\n' "$(alias_bomb)" > "$GI/f/bomb-doc.md"
+printf -- '---\nx-t: &t {title: Merged}\n<<: *t\ntype: note\ntimestamp: 2026-08-26\nauthor: X\nstatus: draft\ntags: [t]\n---\nbody\n' > "$GI/f/merged.md"
+out="$(cd "$GI" && git add -A && kmt gen-index 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -qx -- '- \[Bomb Doc\](bomb-doc.md)' "$GI/f/_index.md" && grep -qx -- '- \[Merged\](merged.md)' "$GI/f/_index.md"; } \
+  && ok "gen-index: a doc with nested aliases in its title is listed by its file name, at once; a merge key's title is read" || no "gen-index alias bomb ($rc: $out; $(cat "$GI/f/_index.md"))"
+out="$(cd "$GI" && kmt serve 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -q "served: internal=0" <<< "$out"; } && ok "serve leaves out an accepted doc with nested aliases in its title, at once" || no "serve alias bomb ($rc: $out)"
 rm -rf "$GI"
 
 # a bare [[slug]] in an _index.md is a file name, never a glob pattern
