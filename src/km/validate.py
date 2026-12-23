@@ -34,7 +34,16 @@ sign-off check this reads metadata, not authentication: it catches a copy made b
 not an approval forged by hand.
 A doc whose approval level (km.common.approval_level) the branch lowers from human to ai, by its own
 fields or by a change of approval_default (then every doc it lowers, changed or not), needs a person's
-sign-off in the branch (lowered_problem); raising the level asks for nothing. A doc the branch changes
+sign-off in the branch (lowered_problem); raising the level asks for nothing. The level is compared with
+the doc's path at the merge base as git pairs it over the range, else as its renames, followed commit by
+commit, lead back (origin_of). A new doc at level ai (or one from a path that was no doc there) in a branch that removes a doc at
+level human (or one whose frontmatter km did not read) that no changed doc descends from counts as that doc lowered: a
+rename with a rewrite is no rename git pairs, so the two cannot be told apart (remove the doc in a pull
+request of its own). So does one beside a doc at level human the branch retires (superseded or obsolete,
+whatever its superseded_by names, also after a move) or moves where it is no doc (skip_prefixes, an exempt
+name): a moved doc carries its origin on only while it stays a doc in use. And one the branch ties to a doc at level human it keeps but rewrites,
+git pairing the old text with the new path once the rewrite is broken up (`-B -M`). Text copied into a doc
+that already exists at level ai, or a change split across pull requests, is not seen here. A doc the branch changes
 that the merge base checked and HEAD's skip_prefixes, exempt_files or reserved_no_frontmatter leave out
 fails (hidden_docs), and so does a change that lets a doc pass with less (settings_weakened) in a
 branch that also changes docs or turns approval_default to ai.
@@ -756,6 +765,70 @@ def changed_since(base: str) -> tuple[str, dict[str, str | None]] | None:
     return mb, out
 
 
+def removed_since(mb: str) -> list[str]:
+    """The .md paths the merge base `mb` has and HEAD lacks, a rename git pairs over the whole range left out."""
+    diff = git("diff", "-z", "--name-only", "-M", "--diff-filter=D", "--relative", mb, "HEAD", "--", "*.md", cwd=ROOT)
+    return [p for p in diff.stdout.split("\0") if p] if not diff.returncode else []
+
+
+def rewrite_pairs(mb: str) -> dict[str, str]:
+    """{new path: old path} for the renames git finds over the range once a rewritten doc is broken up
+    (`-B -M`, which names such a pair a copy where the old path stays): a doc rewritten in place whose old
+    text went to a new path, which plain `-M` does not pair since the old path still exists."""
+    diff = git("diff", "-z", "--name-status", "-B", "-M", "--diff-filter=RC", "--relative", mb, "HEAD", "--", "*.md", cwd=ROOT)
+    parts, out = (diff.stdout.split("\0") if not diff.returncode else []), {}
+    while len(parts) > 2:
+        if parts[0][:1] in "RC":                     # a rewritten doc's old text: git names it a copy
+            out[parts[2]] = parts[1]
+        parts = parts[3:]
+    return out
+
+
+def origin_of(mb: str, rel: str, paired: str | None) -> str | None:
+    """The path at the merge base `mb` the changed doc `rel` descends from: the one git pairs it with over
+    the whole range (`paired`), else the one its renames reach, followed commit by commit (_history), else
+    None (a doc the branch adds). Every check that compares the doc with the merge base reads it there."""
+    return paired if paired is not None else _history(mb, rel)[1]
+
+
+def human_then(mb: str, path: str, schema_then: dict, default_then: str) -> bool:
+    """Whether `path` was a doc at level human at the merge base `mb` (or one whose frontmatter km did not read)."""
+    if not was_doc(path, schema_then):
+        return False
+    then = fm_at(mb, path)
+    return then is REFUSED or (isinstance(then, dict) and approval_level(with_aliases(then), default_then) == "human")
+
+
+def replaced_human(mb: str, origins: dict, schema_then: dict, default_then: str) -> tuple[list[str], dict[str, str]]:
+    """The docs at level human at the merge base `mb` that the branch takes out of use and that no other
+    changed doc descends from (`origins`): removed, or retired (superseded, obsolete) in the branch, which
+    covers a successor named in superseded_by; and {new path: such a doc} for a doc rewritten in place whose
+    old text git finds at the new path (rewrite_pairs). A rename with a rewrite, or a doc replaced by a
+    successor, looks like a doc that goes and a doc that comes: a new doc at level ai beside one counts as
+    it with its level lowered."""
+    def out_of_use(rel: str, o: str) -> bool:
+        """The doc at `o` goes out of use as `rel`: retired in the branch, or moved where it is no doc."""
+        if not (ROOT / rel).is_file():
+            return False
+        if o != rel and not is_doc(rel):            # moved under skip_prefixes, to an exempt or reserved name
+            return True
+        now, then = frontmatter((ROOT / rel).read_text(encoding="utf-8-sig", errors="replace")), fm_at(mb, o)
+        return (isinstance(now, dict) and now.get("status") in RETIRED_STATUS
+                and not (isinstance(then, dict) and then.get("status") in RETIRED_STATUS))
+    # a changed doc claims its origin only where it carries it on in use: a moved doc that is retired or
+    # leaves the doc set leaves its origin as gone as a removed one
+    leaving = {(r, o) for r, o in origins.items() if o and out_of_use(r, o)}
+    claimed = {o for r, o in origins.items() if o and o != r and (r, o) not in leaving}
+    gone = [p for p in removed_since(mb) if p not in claimed]
+    gone += [o for r, o in leaving if o not in claimed and o not in gone]
+    tied: dict[str, str] = {}
+    for new, old in rewrite_pairs(mb).items():
+        if (ROOT / old).is_file():
+            tied.setdefault(new, old)
+    keep = lambda p: human_then(mb, p, schema_then, default_then)
+    return [p for p in gone if keep(p)], {n: o for n, o in tied.items() if keep(o)}
+
+
 def _blank(value) -> bool:
     """Whether a field holds nothing: absent or null, or an empty or blank string, list or mapping."""
     return value is None or (isinstance(value, str) and not value.strip()) or value in ([], {})
@@ -939,12 +1012,16 @@ def hidden_docs(paths, then: dict) -> list[str]:
     return [p for p in paths if was_doc(p, then) and not is_doc(p)]
 
 
-def _lowered(unknown: bool) -> str:
+def _lowered(unknown: bool, removed: str | None = None) -> str:
+    if removed:
+        return (f"this pull request removes, retires or rewrites {removed} (level human) and adds this doc at level ai, "
+                f"which is no move of it git pairs, so its level counts as lowered (change {removed} in a pull request of its own to keep them apart)")
     return ("its frontmatter at the merge base was not read, so its approval level there counts as human, and "
             "it is at ai now" if unknown else "the approval level was lowered from human to ai in this pull request")
 
 
-def lowered_problem(rel: str, fm: dict, body: str, old: dict | None, mb: str, default_then: str) -> str | None:
+def lowered_problem(rel: str, fm: dict, body: str, old: dict | None, mb: str, default_then: str,
+                    removed: str | None = None) -> str | None:
     """Why the doc `rel`, whose approval level the branch lowered from human to ai (`old`: its frontmatter
     at the merge base `mb`, where the brain's default was `default_then`), may not be merged yet, or None.
     The level drops when `approval: human` goes, `audience` becomes internal, `type` leaves verbatim-block
@@ -956,16 +1033,18 @@ def lowered_problem(rel: str, fm: dict, body: str, old: dict | None, mb: str, de
     sign-off, and an approval from before km recorded digests counts only after `km demote`. Levels see
     the field aliases applied. Raising the level asks for nothing. A frontmatter km did not read at the
     merge base (REFUSED) counts as level human there with an unknown status: only a sign-off the branch
-    shows after a readable commit in review (sent_back, approved_in_branch) passes."""
+    shows after a readable commit in review (sent_back, approved_in_branch) passes. So does a new doc
+    (`removed`: a doc at level human the branch removes, which no changed doc descends from): its level
+    counts as lowered from that doc's, since a rename with a rewrite is no rename git pairs."""
     now_ai = approval_level(with_aliases(fm)) == "ai"
-    unknown = old is REFUSED                        # not read there: its level counts as human, its status unknown
+    unknown = old is REFUSED or removed is not None   # its level counts as human, its status unknown
     if unknown:
         old = {}
     elif not isinstance(old, dict) or approval_level(with_aliases(old), default_then) != "human":
         return None
     if not now_ai:
         return None
-    lowered = _lowered(unknown)
+    lowered = _lowered(unknown, removed)
     if fm.get("status") in RETIRED_STATUS:          # else a PR that brings it back starts at level ai
         return f"{lowered}, and a retired doc takes no sign-off: keep it at human with `approval: human`"
     if (fm.get("status") == SERVED_STATUS and fm.get("approved_by") and not is_ai_approver(fm["approved_by"])
@@ -996,13 +1075,13 @@ def kept_approval(mb: str, fm: dict, old_path: str) -> bool:
     return isinstance(old, dict) and "approved_digest" in old and str(old["approved_digest"]) == str(fm.get("approved_digest"))
 
 
-def copy_kind(rel: str, fm: dict, mb: str, old_path: str | None) -> str | None:
-    """How the changed doc `rel` (`old_path`: its path at the merge base `mb`, None where git pairs none)
-    is new, as the start of a message, or None: a path the merge base lacks, unless its renames, followed
-    commit by commit, reach a path whose approved_digest it keeps (a move git pairs over the whole range only
-    when the text stays half the same); or a move without the approved_digest the old path had."""
+def copy_kind(rel: str, fm: dict, mb: str, old_path: str | None, origin: str | None) -> str | None:
+    """How the changed doc `rel` (`old_path`: its path at the merge base `mb`, None where git pairs none;
+    `origin`: origin_of) is new, as the start of a message, or None: a path the merge base lacks, unless its
+    renames, followed commit by commit, reach a path whose approved_digest it keeps (a move git pairs over
+    the whole range only when the text stays half the same); or a move without the approved_digest the old
+    path had."""
     if old_path is None:                            # a move only where the old path no longer holds it: else a copy
-        origin = _history(mb, rel)[1]
         moved = origin and kept_approval(mb, fm, origin) and not same_approval("HEAD", fm, rel) == origin
         return None if moved else "is new and"
     if old_path != rel and not kept_approval(mb, fm, old_path):
@@ -1011,7 +1090,7 @@ def copy_kind(rel: str, fm: dict, mb: str, old_path: str | None) -> str | None:
 
 
 def signoff_problem(rel: str, fm: dict, body: str, then: tuple[dict | None, str] | None, mb: str,
-                    old_path: str | None) -> str | None:
+                    old_path: str | None, origin: str | None = None) -> str | None:
     """Why the changed doc `rel` may not be merged yet (`then`: its frontmatter and body at the merge base
     `mb`, at `old_path`, None where the merge base has none), or None. A new doc (copy_kind) served with a
     digest must have been approved in the branch (approved_in_branch), at any level, with an approval no doc
@@ -1030,7 +1109,7 @@ def signoff_problem(rel: str, fm: dict, body: str, then: tuple[dict | None, str]
             return f"is {st} without approved_by, which setting the status by hand never signs off: {fix}"
         if "approved_digest" not in fm:              # an approval written by hand: nothing ties it to this text
             return f"is {st} without approved_digest, so no approval is bound to this text: {fix}"
-        new = copy_kind(rel, fm, mb, old_path)
+        new = copy_kind(rel, fm, mb, old_path, origin)
         # another doc's approval: on a new doc, and on one whose approval the branch changed (a copy written
         # over an existing path)
         twin = (same_approval(mb, fm, rel) or same_approval("HEAD", fm, rel)) \
@@ -1091,12 +1170,18 @@ def main() -> int:
         print(f"km validate: no merge base with {args.signoff_since} (fetch it, or check out the full history)", file=sys.stderr)
         return 2
     schema_then, default_then, default_dropped, docs_changed = {}, None, False, False
+    origins, replaced, tied = {}, [], {}
     if mb:
         schema_then = schema_at(mb)
         default_then = approval_default_of(schema_then)
         default_dropped = default_then == "human" and APPROVAL_DEFAULT == "ai"   # every doc it lowers, changed or not
+        # each changed doc's path at the merge base, resolved once (git's pair, else its renames commit by commit)
+        origins = {r: origin_of(mb, r, o) for r, o in changed.items()}
+        # the docs at level human the branch removes or retires, which no changed doc descends from: a new doc
+        # at level ai beside one may be that doc renamed and rewritten, or its successor (replaced_human)
+        replaced, tied = replaced_human(mb, origins, schema_then, default_then)
         # a doc then or now: a README, an index or a file under skip_prefixes is none
-        docs_changed = any(is_doc(r) or (o and was_doc(o, schema_then)) for r, o in changed.items())
+        docs_changed = any(is_doc(r) or (o and was_doc(o, schema_then)) for r, o in origins.items())
     fresh_run()
     errors.clear()
     warnings.clear()
@@ -1104,7 +1189,7 @@ def main() -> int:
     warnings.extend(("gate-config", "schema.local.yaml", _n) for _n in _gate_notices)
     warnings.extend(("km", _f, _n) for _f, _n in _repo_notices)
     if mb:   # a doc the branch changes (all docs, when it turns approval_default to ai) HEAD's settings hide
-        _paths = [r for r, o in changed.items() if o]
+        _paths = [r for r, o in origins.items() if o]
         if default_dropped:                          # and every doc the flip lowers
             _paths += [p for p in tracked_md() if p not in changed and lowered_by_default(p)]
         for _h in hidden_docs(_paths, schema_then):
@@ -1156,7 +1241,7 @@ def main() -> int:
     _target_list = targets(given)
     if not given:   # a changed doc HEAD's settings or a move leave unchecked, which the merge base checked
         _checked = set(_target_list)
-        for _r, _o in changed.items():
+        for _r, _o in origins.items():
             if _r not in _checked and _o and _o != _r and was_doc(_o, schema_then) and (ROOT / _r).is_file():
                 _text = (ROOT / _r).read_text(encoding="utf-8-sig", errors="replace")
                 _fm, _then = frontmatter(_text), doc_at(mb, _o)
@@ -1199,11 +1284,18 @@ def main() -> int:
         # the digest as km approve computes it: before the aliases below change the frontmatter
         digest = approved_digest(fm, body) if "approved_digest" in fm and fm.get("status") == SERVED_STATUS else None
         if rel in changed:
-            _then = changed[rel] and doc_at(mb, changed[rel])
-            if _then and _then[0] is REFUSED and not was_doc(changed[rel], schema_then):
+            _origin = origins[rel]
+            _then = _origin and doc_at(mb, _origin)
+            if _then and _then[0] is REFUSED and not was_doc(_origin, schema_then):
                 _then = None, _then[1]               # never a doc there: no level to lower, as a file without frontmatter
-            if _why := (lowered_problem(rel, fm, body, _then and _then[0], mb, default_then)
-                        or signoff_problem(rel, fm, body, _then, mb, changed[rel])):
+            # the level is compared with the doc it descends from, also across renames git pairs only commit by
+            # commit; where it descends from none with a level (new, or from a file that was no doc or had no
+            # frontmatter), with a doc at level human the branch takes out of use. The unchanged-content shortcut
+            # and the copy checks keep git's pair (a copy made through a rename while the original stays is no move)
+            _level_then = bool(_then) and was_doc(_origin, schema_then) and (_then[0] is REFUSED or isinstance(_then[0], dict))
+            if _why := (lowered_problem(rel, fm, body, _then and _then[0], mb, default_then,
+                                        None if _level_then else tied.get(rel) or next(iter(replaced), None))
+                        or signoff_problem(rel, fm, body, _then if changed[rel] else None, mb, changed[rel], _origin)):
                 errors.append(("signoff", rel, _why))
         elif default_dropped and (_why := lowered_problem(rel, fm, body, fm, mb, default_then)):   # as at the merge base
             errors.append(("signoff", rel, _why))

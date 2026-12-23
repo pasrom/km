@@ -449,6 +449,77 @@ lv_repo ai; lv_base 'type: note\naudience: customer\n'; mkdir -p "$T/p3"; git -C
 lv_ed p3/d.md "s/^tags: \\[t\\]/tags: [$(printf "%s," $(seq 1000 1150))t]/"; commit "many tags"
 git -C "$T" diff -M --name-status main HEAD | grep -q "^R" && no "the move is still paired over the range"
 S; [ "$rc" = 0 ] && ok "a move git pairs only commit by commit keeps its approval" || no "unpaired move (rc=$rc: $out)"
+# ...and the level it is compared with is the one its renames lead back to: lowered after such a move, a
+# person must sign it off (the same edit without the move fails too)
+lv_repo ai; lv_base 'type: note\naudience: internal\napproval: human\n'; mkdir -p "$T/p3"; git -C "$T" mv d.md p3/d.md; commit "move"
+lv_ed p3/d.md "/^approval: human/d; s/^tags: \\[t\\]/tags: [$(printf "%s," $(seq 1000 1150))t]/"; commit "drop approval: human, many tags"
+git -C "$T" diff -M --name-status main HEAD | grep -q "^R" && no "the lowering move is still paired over the range"
+fails_both_gates "a move git pairs only commit by commit, then lowered to ai, fails" p3/d.md "p3/d.md - the approval level was lowered from human to ai"
+signoff_as_told p3/d.md ai:m; S; { [ "$rc" = 1 ] && lowered; } && ok "...an AI sign-off does not pass" || no "lowered after an unpaired move, AI (rc=$rc: $out)"
+signoff_as_told p3/d.md AB; S; [ "$rc" = 0 ] && ok "...a person's sign-off in the branch does" || no "lowered after an unpaired move, person (rc=$rc: $out)"
+# a doc at level human renamed and rewritten at level ai in one commit is a removal and a new doc to git:
+# the new doc at level ai needs a person's sign-off, also when the merge base's frontmatter was refused for
+# its size (the repair alone makes git lose the pair). So does a new doc at level ai next to any removed
+# doc at level human (no pair to tell them apart); removing a doc at level ai asks for nothing.
+removed_case(){ local label="$1" base="$2" rm_ai="${3:-}"
+  lv_repo ai; lv_doc d.md "type: note\nstatus: review\naudience: internal\n$base"; lv_ed d.md "s/^body\$/$(seq 1 80 | tr '\n' ' ')/"
+  [ "$rm_ai" = ai ] || km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1
+  commit base; git -C "$T" switch -q -c topic
+  git -C "$T" rm -q d.md; lv_doc p6/n.md 'type: note\nstatus: review\naudience: internal\n'; lv_ed p6/n.md 's/^body$/an entirely new text/'; commit "rename and rewrite"
+  km approve --root "$T" "$T/p6/n.md" --by ai:m >/dev/null 2>&1 || no "km approve ai:m ($label)"; commit "approve ai"
+  git -C "$T" diff -M --name-status main HEAD | grep -q "^R" && no "the rewrite is paired as a rename ($label)"; }
+removed_case "approval: human" 'approval: human\n'
+fails_both_gates "a doc at level human renamed and rewritten at level ai in one commit fails with an AI sign-off" p6/n.md \
+  "p6/n.md - this pull request removes, retires or rewrites d.md (level human) and adds this doc at level ai" "change d.md in a pull request of its own"
+signoff_as_told p6/n.md AB; S; [ "$rc" = 0 ] && ok "...a person's sign-off in the branch passes" || no "removed human, person (rc=$rc: $out)"
+removed_case "refused for size" "$PAD"
+S; { [ "$rc" = 1 ] && has_signoff "p6/n.md - this pull request removes, retires or rewrites d.md"; } && ok "a doc refused for its size at the merge base, renamed and slimmed to level ai, fails with an AI sign-off" || no "removed refused (rc=$rc: $out)"
+removed_case "level ai" 'approval: ai\n' ai
+S; [ "$rc" = 0 ] && ok "a doc at level ai removed next to a new doc at level ai signed off by an AI passes" || no "removed ai (rc=$rc: $out)"
+# a doc at level human kept but taken out of use: superseded by a new doc at level ai, or rewritten in place
+# with its old text moved to a new doc at level ai (git pairs them once the rewrite is broken up), needs a
+# person's sign-off on the new doc; so does a new doc at level ai from a file that was no doc, beside a doc at
+# level human the branch removes. lv_lines PATH FRONTMATTER FIRST LAST: a doc whose body is the numbers, one a line
+lv_lines(){ mkdir -p "$(dirname "$T/$1")"; { printf -- '---\n%btitle: t\ntimestamp: 2026-01-15\nauthor: TT\nowner: TT\ntags: [t]\n---\n' "$2"; seq "$3" "$4"; } > "$T/$1"; }
+tied_base(){ lv_repo ai; lv_lines d.md 'type: note\nstatus: review\naudience: internal\napproval: human\n' 1 80
+  km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1 || no "base approve (tied)"; commit base; git -C "$T" switch -q -c topic; }
+ai_new(){ lv_lines p6/n.md 'type: note\nstatus: review\naudience: internal\n' "$1" "$2"; commit "new doc at level ai"
+  km approve --root "$T" "$T/p6/n.md" --by ai:m >/dev/null 2>&1 || no "km approve ai:m (tied)"; commit "approve ai"; }
+TIED="p6/n.md - this pull request removes, retires or rewrites d.md (level human) and adds this doc at level ai"
+tied_base; lv_ed d.md 's/^status: accepted$/status: superseded\
+superseded_by: p6\/n.md/'; ai_new 5000 5080
+fails_both_gates "a doc at level human superseded by a new doc at level ai fails with an AI sign-off" p6/n.md "$TIED"
+signoff_as_told p6/n.md AB; S; [ "$rc" = 0 ] && ok "...a person's sign-off in the branch passes" || no "superseded human, person (rc=$rc: $out)"
+# a doc at level human moved and retired, or moved where it is no doc, carries nothing on: its text in a new
+# doc at level ai counts as it, lowered
+tied_base; mkdir -p "$T/old"; git -C "$T" mv d.md old/d.md; lv_ed old/d.md 's/^status: accepted$/status: superseded\
+superseded_by: ..\/p6\/n.md/'; ai_new 1 80
+S; { [ "$rc" = 1 ] && has_signoff "$TIED"; } && ok "a doc at level human moved and retired, its text in a new doc at level ai, fails with an AI sign-off" || no "moved and retired human (rc=$rc: $out)"
+moved_out(){ lv_repo ai; printf '%s\n' "$1" >> "$T/schema.local.yaml"; mkdir -p "$T/raw"
+  lv_lines d.md 'type: note\nstatus: review\naudience: internal\napproval: human\n' 1 80
+  km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1 || no "base approve (moved out)"; commit base; git -C "$T" switch -q -c topic
+  git -C "$T" mv d.md "$2"; ai_new 1 80
+  S; { [ "$rc" = 1 ] && has_signoff "$TIED"; } && ok "a doc at level human moved to $2 ($1), its text in a new doc at level ai, fails with an AI sign-off" || no "moved out to $2 (rc=$rc: $out)"; }
+moved_out 'skip_prefixes: [raw/]' raw/d.md
+moved_out 'exempt_files: [ARCHIVE.md]' ARCHIVE.md
+tied_base; lv_lines n.md 'type: note\nstatus: review\naudience: internal\n' 1 80; mkdir -p "$T/p6"; mv "$T/n.md" "$T/p6/n.md"
+km demote --root "$T" "$T/d.md" >/dev/null 2>&1; lv_lines d.md 'type: note\nstatus: review\naudience: internal\napproval: human\nreviewed_by: ["ai:m 2026-01-16"]\n' 9000 9080
+commit "rewrite d.md, its old text to p6/n.md at level ai"; km approve --root "$T" "$T/p6/n.md" --by ai:m >/dev/null 2>&1; commit "approve ai"
+git -C "$T" diff -M --name-status main HEAD | grep -q "^R" && no "the rewrite is paired by plain -M"
+S; { [ "$rc" = 1 ] && has_signoff "$TIED"; } && ok "a doc at level human rewritten in place, its old text in a new doc at level ai, fails with an AI sign-off" || no "rewritten human (rc=$rc: $out)"
+lv_repo ai; printf 'skip_prefixes: [raw/]\n' >> "$T/schema.local.yaml"; lv_lines raw/r.md 'type: note\n' 300 380
+lv_lines d.md 'type: note\nstatus: review\naudience: internal\napproval: human\n' 1 80; km approve --root "$T" "$T/d.md" --by AB >/dev/null 2>&1
+commit base; git -C "$T" switch -q -c topic; git -C "$T" rm -q d.md; mkdir -p "$T/p6"; git -C "$T" mv raw/r.md p6/n.md
+lv_lines p6/n.md 'type: note\nstatus: review\naudience: internal\n' 300 380; commit "a raw note made a doc, d.md removed"
+git -C "$T" diff -M --name-status main HEAD | grep -q "^R.*raw/r.md" || no "the raw note is not paired as a rename"
+km approve --root "$T" "$T/p6/n.md" --by ai:m >/dev/null 2>&1; commit "approve ai"
+S; { [ "$rc" = 1 ] && has_signoff "$TIED"; } && ok "a doc at level ai from a file that was no doc, beside a removed doc at level human, fails with an AI sign-off" || no "from a raw note (rc=$rc: $out)"
+# a doc at level human whose renames lead to its new path is no removal: a new doc at level ai beside it passes
+lv_repo ai; lv_base 'type: note\naudience: customer\n'; mkdir -p "$T/p3"; git -C "$T" mv d.md p3/d.md; commit "move"
+lv_ed p3/d.md "s/^tags: \\[t\\]/tags: [$(printf "%s," $(seq 1000 1150))t]/"; commit "many tags"
+lv_doc p6/n.md 'type: note\nstatus: review\naudience: internal\n'; lv_ed p6/n.md "s/^body\$/$(seq 5000 5080 | tr '\n' ' ')/"; commit "new doc"
+km approve --root "$T" "$T/p6/n.md" --by ai:m >/dev/null 2>&1 || no "km approve ai:m (moved and new)"; commit "approve ai"
+S; [ "$rc" = 0 ] && ok "a doc at level human moved (paired commit by commit) next to a new doc at level ai signed off by an AI passes" || no "moved human, new ai (rc=$rc: $out)"
 # a copy written over an existing path: the path is not new, the approval is another doc's
 lv_repo ai; lv_doc c.md 'type: note\nstatus: review\naudience: customer\n'; lv_ed c.md 's/^body$/body of c/'
 km approve --root "$T" "$T/c.md" --by AB >/dev/null 2>&1 || no "approve c.md"; lv_base 'type: note\naudience: customer\n'
