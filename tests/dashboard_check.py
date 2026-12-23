@@ -341,6 +341,8 @@ check(row("DAV", 111)["todo"] == "Merge (rebase) after a last look: open change 
       "left the line behind drops this row).", "M1 asks for a last look: neither this row nor km ready checks these")
 check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(headRefOid="9" * 40))) != "M1",
       "M1: a push after the label that left the Last reviewed: line behind drops the row, as its todo says")
+check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(body=(p.get("body") or "") + "\nLast reviewed: pending"))) != "M1",
+      "M1: a `Last reviewed:` line after the one naming the head, which names none, drops the row as km automerge reads it")
 
 # --- km:ready set by the author, a bot or an app: km ready decides, never "Ready to merge" -------------
 def self_label(fn):
@@ -855,11 +857,15 @@ check(not any("reads this copy at" in x for x in page("BOB", stale)["notes"]), "
 
 # --- a doc at the head ----------------------------------------------------------------------------
 FM = "---\ntype: note\ntitle: T\naudience: internal\napproval: human\nowner: BOB\nstatus: {st}\n{extra}---\nbody\n"
-person = d.doc_facts(FM.format(st="accepted", extra="approved_by: BOB\napproved_digest: abc\n"))
-ai = d.doc_facts(FM.format(st="accepted", extra="approved_by: ai:some-model\napproved_digest: abc\n"))
+_text = FM.format(st="accepted", extra="approved_by: BOB\napproved_digest: x\n")
+_sig = d.content_digest(_text)
+person = d.doc_facts(_text.replace("approved_digest: x", f"approved_digest: {_sig}"))
+foreign = d.doc_facts(_text.replace("approved_digest: x", "approved_digest: abc"))
+ai = d.doc_facts(FM.format(st="accepted", extra=f"approved_by: ai:some-model\napproved_digest: {_sig}\n"))
 unsigned = d.doc_facts(FM.format(st="review", extra=""))
 broken = d.doc_facts("---\ntitle: [unclosed\n---\nbody\n")
 check(person["signed"] and person["level"] == "human" and person["owners"] == ["BOB"], "a person's sign-off counts as signed")
+check(not foreign["signed"], "a person's approved_digest that is not this text's digest is no sign-off")
 check(not ai["signed"], "an AI's sign-off is no person's")
 check(not unsigned["signed"] and unsigned["status"] == "review", "no approved_by: not signed")
 check(broken["level"] == "human" and not broken["signed"], "unparsable frontmatter: level human, not signed")
