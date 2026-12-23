@@ -133,7 +133,7 @@ def record_digests() -> tuple[list[str], list[str]]:
     takes the text as it is). Imported here, not at the top: km.common reads the schema overlay,
     which this upgrade may have just renamed."""
     from km.common import REFUSED, ROOT, SERVED_STATUS, approved_digest, doc_at, git_md, is_article, set_digest, tracked_md
-    from km.edit import load_doc
+    from km.edit import key_twice, load_doc
     if git_md() is None:
         return [], []                 # not a git work tree: no tracked docs to look at (tracked_md would exit)
     dirty = set(git("diff", "HEAD", "--name-only", "--relative", "-z", cwd=ROOT).stdout.split("\0"))
@@ -153,6 +153,8 @@ def record_digests() -> tuple[list[str], list[str]]:
         if d.fm.get("status") == SERVED_STATUS and d.fm.get("approved_by") and "approved_digest" not in d.fm:
             if rel in dirty:
                 left.append(f"{rel} (uncommitted changes)")
+            elif key_twice(d.raw):
+                left.append(f"{rel} (a key given twice)")
             elif (then := approved_then(rel)) and then != approved_digest(d.fm, d.body):
                 left.append(f"{rel} (changed since its approval)")
             else:

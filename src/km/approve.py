@@ -26,12 +26,14 @@ import sys
 
 from km.common import (SERVED_STATUS, approval_problem, approved_digest, as_date, default_review_by,
                        review_by_days, review_by_default_problem, review_due, set_digest, set_fm_line)
-from km.edit import edit_docs
+from km.edit import edit_docs, edit_problem, key_twice
 
 
 def approve(docs: list[str], by: str, at: datetime.date, review_by: datetime.date | None) -> list[str]:
     """Sign the docs off together. Returns why each refused doc was refused."""
     def change(fm: dict, raw: str, body: str):
+        if why := key_twice(raw):
+            return why
         if fm.get("status") not in ("review", SERVED_STATUS):
             return f"only a review or {SERVED_STATUS} doc can be approved (status: {fm.get('status')!r})"
         if fm.get("status") == SERVED_STATUS and str(fm.get("approved_digest")) == approved_digest(fm, body):
@@ -57,11 +59,16 @@ def approve(docs: list[str], by: str, at: datetime.date, review_by: datetime.dat
             lines.append(("review_by", new_by.isoformat()))
         for key, value in lines:
             raw = set_fm_line(raw, key, value)
+        raw = set_digest(raw, fm, body)
+        want = {"status": SERVED_STATUS, "approved_by": by, "approved_at": at.isoformat(),
+                "approved_digest": approved_digest(fm, body), **({"review_by": new_by.isoformat()} if new_by else {})}
+        if why := edit_problem(raw, want):   # a key the line edit did not find, written again below it
+            return why
         if fm.get("status") == SERVED_STATUS and fm.get("approved_by") and "approved_digest" not in fm:
             note += f"; it replaces approved_by {fm['approved_by']}, which recorded no approved_digest"
         if fm.get("status") == SERVED_STATUS and "approved_digest" in fm and fm.get("reviewed_by"):   # a stale one
             note += "; its reviewed_by entries are from before the change, drop those that did not see this text"
-        return set_digest(raw, fm, body), f"accepted, approved_by {by} on {at.isoformat()}" + note
+        return raw, f"accepted, approved_by {by} on {at.isoformat()}" + note
     return edit_docs(docs, change, "approve")
 
 
