@@ -625,6 +625,45 @@ def set_fm_block(raw: str, key: str, text: str) -> str:
 
 _FM = re.compile(r"^(---\n(.*?)\n---\n?)(.*)$", re.S)
 
+# What km parses of a frontmatter it may not trust: a YAML alias (`*a`) is shared, not copied, when
+# parsed, so nested aliases parse at once but expand without end when a field is turned into text (a
+# loop that raises nothing), and a deep nesting makes the parser raise RecursionError. The guard
+# reads parser events only, nothing is expanded, and stops at the first refusal.
+MAX_TEXT = 1_000_000     # bytes of a doc read from a pull request; a longer one is not parsed
+MAX_BLOCK = 65_536       # bytes of a frontmatter block; a larger one is not parsed
+MAX_DEPTH = 20           # nesting of a frontmatter block; deeper is not parsed (no km field nests past 3)
+
+
+def yaml_problem(block: str) -> str | None:
+    """Why the YAML text BLOCK (a frontmatter block, without its '---' lines) is not to be parsed, or
+    None: larger than MAX_BLOCK, nested deeper than MAX_DEPTH (every sequence and mapping counts, the
+    top-level mapping too), a YAML alias, or events that cannot be read. Pass the very block the
+    parser gets, so no other split can hide one."""
+    if len(block.encode("utf-8")) > MAX_BLOCK:
+        return f"a frontmatter block over {MAX_BLOCK} bytes"
+    depth = 0
+    try:
+        for e in yaml.parse(block, Loader=yaml.SafeLoader):
+            if isinstance(e, yaml.AliasEvent):
+                return "a YAML alias"
+            depth += isinstance(e, yaml.CollectionStartEvent) - isinstance(e, yaml.CollectionEndEvent)
+            if depth > MAX_DEPTH:
+                return f"nested deeper than {MAX_DEPTH} levels"
+    except Exception:     # noqa: BLE001 - unreadable YAML: split_frontmatter reads no frontmatter from it either
+        return "YAML that does not parse"
+    return None
+
+
+def frontmatter_problem(text: str) -> str | None:
+    """Why the frontmatter of TEXT, a doc read from a pull request, is not to be parsed, or None: the
+    text over MAX_TEXT, or its block refused by yaml_problem. TEXT is read as km's readers pass it on
+    (a BOM and CRLF line ends taken away), and the block is the one split_frontmatter parses (_FM)."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
+    if len(text.encode("utf-8")) > MAX_TEXT:
+        return f"a doc over {MAX_TEXT} bytes"
+    m = _FM.match(text)
+    return yaml_problem(m.group(2)) if m else None
+
 
 def yaml_reason(exc: Exception, first_line: int = 1) -> str:
     """Why YAML refused a block, in one line: the problem, and where, with line numbers of the file

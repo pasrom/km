@@ -47,7 +47,7 @@ import yaml
 
 from km import common
 from km.cites import fold
-from km.common import (_FM, OVERLAY_NAMES, approval_default_of, approval_level, merged_schema, split_frontmatter,
+from km.common import (_FM, MAX_BLOCK, MAX_TEXT, OVERLAY_NAMES, approval_default_of, approval_level, merged_schema, split_frontmatter,
                        under, was_doc, with_aliases)
 from km.gen_index import kept_parts, scaffolds
 from km.paths import printable
@@ -56,8 +56,6 @@ from km.remotes import SHA, gh_run, json_lines
 LABEL = "km:ready"
 TIMEOUT = 30                     # seconds per GitHub call
 MAX_FILES = 300                  # the compare API lists at most 300 files: that many may be cut
-MAX_TEXT = 1_000_000             # bytes of a doc; a longer one counts as human
-MAX_BLOCK = 65_536               # bytes of a frontmatter block
 # a YAML anchor (an alias bomb) or a merge key, which the workflow review-request-guide leaves to CI too
 UNSAFE = re.compile(r"(^|[^\w])&\S|(<<|\"<<\"|'<<')\s*(:|$)", re.M)
 GHOST = "ghost"                  # the login GitHub shows for a deleted account
