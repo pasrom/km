@@ -188,6 +188,16 @@ printf 'maintainers: [DAV]\n' > "$T/mbrain/schema.local.yaml"
 out=$(cd "$T/mbrain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/mdrop" --save "$T/msaved.json" 2>&1); code=$?
 [ "$code" = 0 ] && kmpy -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit((s.get("maintainers_kind"), s.get("maintainers")) != ("initials", ["DAV"]))' "$T/msaved.json" \
   && ok "with maintainers: in the schema, a live run saves them as initials" || { echo "$out"; no "maintainers_kind initials of a live run ($code)"; }
+# a frontmatter value that is a mapping with keys of mixed types (and one whose frontmatter YAML cannot
+# build): --save still writes the snapshot
+git init -q "$T/kbrain" && git -C "$T/kbrain" remote add origin https://github.com/o/brain.git
+mkdir -p "$T/kbrain/plant"
+printf -- '---\ntype: note\ntitle: K\nstatus: {a: 1, 1: x, 2026-01-01: d}\nowner: ALI\n---\nbody\n' > "$T/kbrain/plant/keys.md"
+printf -- '---\ntype: note\ntitle: B\nstatus: review\nowner: !!bool maybe\n---\nbody\n' > "$T/kbrain/plant/bool.md"
+git -C "$T/kbrain" add -A
+out=$(cd "$T/kbrain" && PATH="$T/bin:$PATH" kmt dashboard --as ALI --out "$T/kdrop" --save "$T/ksaved.json" 2>&1); code=$?
+[ "$code" = 0 ] && kmpy -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit("plant/bool.md" not in json.dumps(s["notes"]))' "$T/ksaved.json" \
+  && ok "--save writes a snapshot with a frontmatter mapping of mixed key types, and names a page whose frontmatter YAML cannot build" || { echo "$out"; no "save mixed keys ($code)"; }
 rm "$T/brain/.git/km-dashboard-rows/tracker.json"
 out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$T/saved.json" --out "$T/drop2" 2>&1); code=$?
 [ "$code" = 0 ] && grep -q "ABC-2 waits for your answer" "$T/drop2/ALI.html" && cmp -s "$T/drop/ALI.html" "$T/drop2/ALI.html" \
@@ -205,6 +215,16 @@ PY
 out=$(cd "$T/brain" && CI=true PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/live-ci" --save "$T/saved-ci.json" 2>&1); code=$?
 [ "$code" = 0 ] && ! grep -q "ABC-3" "$T/live-ci/ALI.html" && kmpy -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["sources"] != [])' "$T/saved-ci.json" \
   && ok "with CI set, a live run reads no drop folder and saves no rows" || { echo "$out"; no "live run under CI ($code)"; }
+# a frontmatter value that is a mapping with keys of mixed types (and one whose frontmatter YAML cannot
+# build): --save still writes the snapshot
+git init -q "$T/kbrain" && git -C "$T/kbrain" remote add origin https://github.com/o/brain.git
+mkdir -p "$T/kbrain/plant"
+printf -- '---\ntype: note\ntitle: K\nstatus: {a: 1, 1: x, 2026-01-01: d}\nowner: ALI\n---\nbody\n' > "$T/kbrain/plant/keys.md"
+printf -- '---\ntype: note\ntitle: B\nstatus: review\nowner: !!bool maybe\n---\nbody\n' > "$T/kbrain/plant/bool.md"
+git -C "$T/kbrain" add -A
+out=$(cd "$T/kbrain" && PATH="$T/bin:$PATH" kmt dashboard --as ALI --out "$T/kdrop" --save "$T/ksaved.json" 2>&1); code=$?
+[ "$code" = 0 ] && kmpy -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit("plant/bool.md" not in json.dumps(s["notes"]))' "$T/ksaved.json" \
+  && ok "--save writes a snapshot with a frontmatter mapping of mixed key types, and names a page whose frontmatter YAML cannot build" || { echo "$out"; no "save mixed keys ($code)"; }
 rm "$T/brain/.git/km-dashboard-rows/tracker.json"
 out=$(cd "$T/brain" && km dashboard --as ALI --snapshot "$FIX" --out "$T/drop3" 2>&1)
 ! grep -q "From " "$T/drop3/ALI.html" && ok "no rows, no source section" || no "no rows"
