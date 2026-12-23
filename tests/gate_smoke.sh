@@ -88,6 +88,35 @@ out="$(cd "$T" && km promote stub badfm.md --to bms/x.md 2>&1)"; rc=$?
 { [ "$rc" = 1 ] && grep -q "^stub: the frontmatter of badfm.md does not parse" <<< "$out" && ! grep -q Traceback <<< "$out"; } \
   && ok "promote stub refuses a broken note with its own prefix and exit 1" || no "stub broken (rc=$rc: $out)"
 rm -f "$T/badfm.md"
+# nested YAML aliases in owner or in title (they expand without end when the field becomes text), a
+# nesting 3000 deep, one 1200 deep through 80 aliases of 15 levels each (RecursionError further on)
+# and an alias inside the list it names (a loop). validate names the doc and goes on, in a child
+# process with a timeout (kmt); a merge key (<<: *a) stays accepted
+mkdir -p "$T/al"
+printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner:\n%b---\nb\n' "$(alias_bomb)" > "$T/al/own.md"
+printf -- '---\ntype: concept\ntitle:\n%btimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: X\n---\nb\n' "$(alias_bomb)" > "$T/al/title.md"
+printf -- '---\ntype: concept\ntitle: %s%s\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: X\n---\nb\n' \
+  "$(printf '[%.0s' {1..3000})" "$(printf ']%.0s' {1..3000})" > "$T/al/deep.md"
+chain="c0: &c0 x\n"; for i in $(seq 1 80); do chain+="c$i: &c$i $(printf '[%.0s' {1..15})*c$((i - 1))$(printf ']%.0s' {1..15})\n"; done
+printf -- '---\ntype: concept\ntitle: t\n%btimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: X\n---\nb\n' "$chain" > "$T/al/chain.md"
+printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: &o [X, *o]\n---\nb\n' > "$T/al/self.md"
+printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: X\nx-s: &s %s\nx-1: &l1 [%s*s]\nx-2: &l2 [%s*l1]\nx-3: [%s*l2]\n---\nb\n' \
+  "$(printf 'x%.0s' {1..5000})" "$(printf '*s, %.0s' {1..9})" "$(printf '*l1, %.0s' {1..9})" "$(printf '*l2, %.0s' {1..9})" > "$T/al/long.md"
+printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: %s\naudience: internal\ntags: [t]\nowner: X\n---\nb\n' "$(printf 'y%.0s' {1..5000})" > "$T/al/status.md"
+printf -- '---\nx-d: &d {type: concept, author: X, owner: X}\n<<: *d\ntitle: t\ntimestamp: 2026-08-26\nstatus: review\naudience: internal\ntags: [t]\n---\nb\n' > "$T/al/merged.md"
+# 111 111 empty lists through aliases: past MAX_NODES, though their text (about 220 000 bytes) is under MAX_SIZE
+nodes="x-0: &n0 [$(printf '[], %.0s' {1..9})[]]\n"; for i in 1 2 3 4; do nodes+="x-$i: &n$i [$(printf "*n$((i - 1)), %.0s" {1..9})*n$((i - 1))]\n"; done
+printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: X\n%b---\nb\n' "$nodes" > "$T/al/nodes.md"
+printf -- '---\ntype: concept\ntitle: t\ntimestamp: 2026-08-26\nauthor: X\nstatus: review\naudience: internal\ntags: [t]\nowner: *nope\n---\nb\n' > "$T/al/undef.md"
+out="$(kmt validate --root "$T" "$T/al/own.md" "$T/al/title.md" "$T/al/deep.md" "$T/al/chain.md" "$T/al/merged.md" 2>&1)"; rc=$?
+out2="$(kmt validate --root "$T" "$T/al/self.md" "$T/al/long.md" "$T/al/status.md" "$T/al/nodes.md" "$T/al/undef.md" 2>&1)"
+{ [ "$rc" = 1 ] && grep -q "al/own.md - not read: YAML aliases that stand for more than" <<< "$out" && grep -q "al/title.md - not read: YAML aliases" <<< "$out" \
+  && grep -q "al/deep.md - not read: nested deeper than 20 levels" <<< "$out" && grep -q "al/chain.md - not read: nested deeper than 20 levels, its aliases expanded" <<< "$out" \
+  && grep -q "al/self.md - not read: a YAML alias to a node that holds it" <<< "$out2" && grep -q "al/long.md - not read: YAML aliases that stand for more than 1000000 bytes" <<< "$out2" \
+  && grep -q "al/nodes.md - not read: YAML aliases that stand for more than 100000 nodes" <<< "$out2" && grep -q "al/undef.md - found undefined alias" <<< "$out2" \
+  && grep -q "al/status.md - status=.yyyy*\.\.\.$" <<< "$out2" && [ "$(grep "al/status.md" <<< "$out2" | wc -c)" -lt 400 ] && ! grep -q "al/merged.md" <<< "$out" && ! grep -q Traceback <<< "$out"; } \
+  && ok "validate names a doc with nested aliases in owner or title, nested 3000 deep, or 1200 deep through a chain of aliases, or an alias inside the list it names, or a long scalar or many empty lists through nested lists, as not read, at once; an undefined alias by the parser's words; a merge key passes; a long value is cut in the report" || no "validate alias bomb (rc=$rc: $out)"
+rm -rf "$T/al"
 # fences the old reader accepted: an empty block, trailing spaces on the fences
 printf -- '---\n---\nempty fm body\n' > "$T/emptyfm.md"
 km promote --root "$T" empty-fm "$T/emptyfm.md" --folder bms --type note --author X >/dev/null 2>&1

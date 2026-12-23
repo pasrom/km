@@ -107,7 +107,7 @@ from km import ownership
 from km.cites import opaque as cite_opaque, problems as cite_problems, uncited
 from km.paths import git
 from km.pins import movable_refs
-from km.common import BASE, OVERLAY_NAMES, PROBLEMS, field_aliases, merged_schema, was_doc, with_aliases, off_roster, owners_of, owners_problem, people_problem, review_by_days, ticket_problem, review_by_default_problem, review_due
+from km.common import BASE, OVERLAY_NAMES, PROBLEMS, field_aliases, merged_schema, was_doc, with_aliases, off_roster, owners_of, owners_problem, people_problem, review_by_days, ticket_problem, review_by_default_problem, review_due, yaml_problem
 from km.common import RESERVED as RESERVED_NF
 from km.common import INDEX_SKIP as INDEX_SKIP_PREFIXES   # folders left out of the index lint but still valid link targets
 from km.common import SKIP as SKIP_PREFIXES
@@ -325,6 +325,8 @@ def frontmatter(text: str):
     m = re.match(r"^---\n(.*?)\n---", text, re.S)
     if not m:
         return None
+    if why := yaml_problem(m.group(1), aliases=True):   # not parsed: nested aliases would expand without end
+        return {"__error__": f"not read: {why}"}
     try:
         return yaml.safe_load(m.group(1)) or {}
     except (yaml.YAMLError, ValueError) as exc:   # ValueError: a date YAML cannot build (2026-02-30)
@@ -1044,6 +1046,7 @@ def report(title: str, items: list[tuple[str, str, str]]) -> None:
     for cat, rows in sorted(by_cat.items(), key=lambda kv: -len(kv[1])):
         print(f"  {len(rows):>4} x {cat}")
         for rel, detail in rows[:4]:
+            detail = detail if len(detail) <= 300 else detail[:300] + "..."   # a field value may be long
             print(f"          {rel} - {detail}")
         if len(rows) > 4:
             print(f"          ... +{len(rows) - 4} more")
