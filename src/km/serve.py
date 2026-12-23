@@ -17,7 +17,7 @@ import re
 import sys
 from pathlib import Path
 
-from km.common import (_FM, CUSTOMER_AUDIENCE, duplicate_keys, INTERNAL_AUDIENCE, ROOT, SERVED_STATUS, fm_text, is_article, plain,
+from km.common import (_FM, CUSTOMER_AUDIENCE, duplicate_keys, with_aliases, INTERNAL_AUDIENCE, ROOT, SERVED_STATUS, fm_text, is_article, plain,
                        read, split_frontmatter, tracked_md, unread_reason)
 from km.paths import write_text
 
@@ -49,7 +49,7 @@ def main() -> int:
             continue
         if not fm or fm.get("status") != SERVED_STATUS:
             continue
-        audience = fm.get("audience", INTERNAL_AUDIENCE)
+        audience = with_aliases(fm).get("audience", INTERNAL_AUDIENCE)   # as km validate and the levels read it
         if audience not in ALLOWED_AUDIENCE:
             skipped_bad_audience += 1
             continue

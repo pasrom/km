@@ -158,6 +158,12 @@ rm "$GI/f/bool-doc.md"; printf -- '---\ntype: note\ntitle: D\naudience: customer
 out="$(cd "$GI" && git add -A && kmt serve 2>&1)"; rc=$?
 { [ "$rc" = 0 ] && grep -q "served: internal=0" <<< "$out" && grep -q "^km serve: left out 1 doc(s) whose frontmatter is not read or gives a key twice (.km validate. says why): f/dup-doc.md$" <<< "$out"; } \
   && ok "serve leaves out an accepted doc that gives a key twice and names it" || no "serve duplicate key ($rc: $out)"
+# an alias of audience counts for serve and for km list --audience, as for every check
+rm "$GI/f/dup-doc.md"; printf 'meta: {profile: idx}\nfields: {audience: {alias: aud}}\n' > "$GI/schema.local.yaml"
+printf -- '---\ntype: note\ntitle: C\naud: customer\ntimestamp: 2026-08-26\nauthor: X\nstatus: accepted\ntags: [t]\n---\nbody\n' > "$GI/f/aud-doc.md"
+out="$(cd "$GI" && git add -A && kmt serve 2>&1)"; rc=$?; out2="$(cd "$GI" && km list --audience customer 2>&1)"
+{ [ "$rc" = 0 ] && grep -q "served: internal=1 customer=1" <<< "$out" && grep -q "aud-doc.md" <<< "$out2"; } \
+  && ok "serve and km list --audience read the audience through its alias" || no "serve/list audience alias ($rc: $out; $out2)"
 rm -rf "$GI"
 
 # a bare [[slug]] in an _index.md is a file name, never a glob pattern

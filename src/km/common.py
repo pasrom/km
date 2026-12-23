@@ -117,9 +117,11 @@ SCHEMA = _specs(merged_schema(_load(OVERLAY)))
 
 def with_aliases(fm: dict, schema: dict | None = None) -> dict:
     """A copy of the frontmatter with the field aliases the schema (default: this brain's) declares
-    applied (e.g. date -> timestamp)."""
+    applied (e.g. date -> timestamp). A field given but empty (null, empty or blank text) counts as
+    absent, so `approval:` left empty beside its alias reads as the alias says."""
+    empty = lambda v: v is None or isinstance(v, str) and not v.strip()
     return {**fm, **{f: fm[a] for f, a in field_aliases(SCHEMA if schema is None else schema).items()
-                     if f not in fm and a in fm}}
+                     if empty(fm.get(f)) and not empty(fm.get(a))}}
 
 
 def _setting(key: str, usable):
@@ -298,18 +300,21 @@ def is_ai_approver(who) -> bool:
     return bool(ws) and all(w.startswith("ai:") for w in ws)
 
 
-def _ai_parts(fm: dict, default: str | None = None) -> tuple[bool, bool, bool]:
+def _ai_parts(fm: dict, default: str | None = None, schema: dict | None = None) -> tuple[bool, bool, bool]:
     """(may: internal by default and not a verbatim-block, level ai: its own `approval` or the brain's
-    default, explicit: `audience: internal` written out). An AI may sign off only when all three hold."""
+    default, explicit: `audience: internal` written out). An AI may sign off only when all three hold.
+    Read through the field aliases of `schema` (default: this brain's), as every check reads them."""
+    fm = with_aliases(fm, schema)
     return (fm.get("audience", INTERNAL_AUDIENCE) == INTERNAL_AUDIENCE and fm.get("type") != "verbatim-block",
             (fm.get("approval") or default or APPROVAL_DEFAULT) == "ai", fm.get("audience") == INTERNAL_AUDIENCE)
 
 
-def approval_level(fm: dict, default: str | None = None) -> str:
+def approval_level(fm: dict, default: str | None = None, schema: dict | None = None) -> str:
     """Who may sign the doc off: "ai" only for a doc marked `audience: internal` that is not a
     verbatim-block and is at level ai (its own `approval`, else the brain's default, or `default`
-    for another commit's); else "human". The rule approval_problem enforces on an AI approver."""
-    return "ai" if all(_ai_parts(fm, default)) else "human"
+    for another commit's); else "human". The rule approval_problem enforces on an AI approver. The
+    fields are read through the aliases of `schema` (default: this brain's)."""
+    return "ai" if all(_ai_parts(fm, default, schema)) else "human"
 
 
 def as_date(v) -> datetime.date | None:
@@ -324,6 +329,7 @@ def as_date(v) -> datetime.date | None:
 def approval_problem(fm: dict, approver=None) -> str | None:
     """Why `approver` (default: the doc's approved_by) may not sign this doc off, or None."""
     may, level_ai, explicit = _ai_parts(fm)
+    fm = with_aliases(fm)
     if fm.get("approval") == "ai" and not may:
         return "'approval: ai' is only allowed on an internal doc that is not a verbatim-block"
     if not is_ai_approver(fm.get("approved_by") if approver is None else approver) or (may and level_ai and explicit):
@@ -417,11 +423,14 @@ def unquoted_scalars(fm: dict) -> list[str]:
     return [k for k in DIGEST_FIELDS if k in fm and typed(fm[k])]
 
 
-def approved_digest(fm: dict, body: str) -> str:
+def approved_digest(fm: dict, body: str, schema: dict | None = None) -> str:
     """The digest of a doc's approved content (see DIGEST_FIELDS): sha256 prefix of its content
     fields, as YAML read them, and its body, line endings (CRLF or a lone CR, which Python's universal
     newlines turn into LF on a read) and surrounding blank space aside. Content with two keys that read
-    as the same text is hashed with every type spelled out (_typed), so no value or key type is lost."""
+    as the same text is hashed with every type spelled out (_typed), so no value or key type is lost.
+    A content field given by a field alias the schema declares counts as the field (with_aliases): a
+    doc that uses no such alias hashes exactly as before."""
+    fm = with_aliases(fm, schema)
     fields = {k: fm[k] for k in DIGEST_FIELDS if k in fm}
     if _collides(fields):        # typed: a text that starts with "k", never with the "{" of the plain one
         head = "km-digest-typed\n" + json.dumps(_typed(fields), ensure_ascii=False)

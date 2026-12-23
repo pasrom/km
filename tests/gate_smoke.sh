@@ -899,6 +899,27 @@ printf '%s' "$BASE_LOCAL" > "$T/schema.local.yaml"; printf 'fields:\n  descripti
 doc "$T/ap/s5.md" review 'summary: what it says\n'
 km approve --root "$T" "$T/ap/s5.md" --by RPA >/dev/null 2>&1 && grep -q '^approved_digest:' "$T/ap/s5.md" && V "$T/ap/s5.md" \
   && ok "approval: a field alias does not make km approve and km validate disagree" || no "approval: field alias ($(km validate --root "$T" "$T/ap/s5.md" 2>&1))"
+# the aliased content field counts in the digest: changed after the approval, the approval is stale
+sed -i.bak 's/^summary: what it says$/summary: what it says now/' "$T/ap/s5.md" && rm -f "$T/ap/s5.md.bak"
+out="$(errs "$T/ap/s5.md")"; rc=$?
+{ [ "$rc" = 1 ] && out_has "approval-stale"; } && ok "approval: a content field changed through its alias makes the approval stale" || no "approval: aliased content change ($rc: $out)"
+# an alias of audience: read as audience for the level (km approve, km list) and in the digest
+printf '%s' "$BASE_LOCAL" > "$T/schema.local.yaml"; printf 'fields:\n  audience:\n    alias: aud\n' >> "$T/schema.local.yaml"
+AUD= doc "$T/ap/s6.md" review 'aud: internal\napproval: ai\n'
+out="$(km approve --root "$T" "$T/ap/s6.md" --by ai:model-x 2>&1)"; rc=$?
+sig="$(KM_ROOT="$T" kmpy -c 'import sys, km.list_docs as l, km.common as c; print(l.value(c.frontmatter(open(sys.argv[1], encoding="utf-8").read()), "", "", "signoff"))' "$T/ap/s6.md")"
+{ [ "$rc" = 0 ] && [ "$sig" = ai ] && V "$T/ap/s6.md"; } && ok "alias: aud: internal with approval: ai is level ai for km approve and km list" || no "alias: level ($rc: $out; list: $sig)"
+sed -i.bak 's/^aud: internal$/aud: customer/' "$T/ap/s6.md" && rm -f "$T/ap/s6.md.bak"
+out="$(errs "$T/ap/s6.md")"; rc=$?
+{ [ "$rc" = 1 ] && out_has "approval-stale"; } && ok "alias: the audience changed through its alias after the approval makes it stale" || no "alias: aliased audience change ($rc: $out)"
+rm -f "$T/ap/s6.md"
+# a field given but empty counts as absent: `approval:` empty beside its alias `lvl: human` is level human
+printf '%s' "$BASE_LOCAL" > "$T/schema.local.yaml"; printf 'approval_default: ai\nfields:\n  approval:\n    alias: lvl\n' >> "$T/schema.local.yaml"
+bad=""; for empty in '' ' ""' " '  '"; do doc "$T/ap/s7.md" review "approval:$empty\nlvl: human\n"
+  out="$(km approve --root "$T" "$T/ap/s7.md" --by ai:model-x 2>&1)"; rc=$?
+  { [ "$rc" != 0 ] && grep -q '^status: review' "$T/ap/s7.md"; } || bad+=" [approval:$empty]($rc: $out)"; done
+[ -z "$bad" ] && ok "alias: an empty field (null, empty or blank text) beside its alias reads as the alias (lvl: human refuses an AI approver)" || no "alias: empty field:$bad"
+rm -f "$T/ap/s7.md"; printf '%s' "$BASE_LOCAL" > "$T/schema.local.yaml"; printf 'fields:\n  audience:\n    alias: aud\n' >> "$T/schema.local.yaml"
 printf 'meta: {profile: smoke}\nauthor_default: RPA\n' > "$T/schema.local.yaml"
 out="$(km validate --root "$T" "$T/ap/s3.md" 2>&1)"; rc=$?
 { [ "$rc" = 0 ] && out_has "WARNINGS: 1" && out_has "approval-stale"; } \
