@@ -28,7 +28,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from km.common import (ROOT, SCHEMA, approval_level, as_list, fm_text, is_article, plain, read,
+from km.common import (ROOT, SCHEMA, approval_level, with_aliases, as_list, fm_text, is_article, plain, read,
                        review_by_default_problem, review_due, split_frontmatter, submodule_prefixes, tracked_md, under)
 
 DEFAULT_FIELDS = ("path", "status", "signoff", "title")
@@ -124,7 +124,7 @@ def main() -> int:
         due = review_due(fm)   # none for a type that does not expire, as km demote counts it
         if ((a.status and fm.get("status") not in a.status)
                 or (a.type and fm.get("type") not in a.type)
-                or (a.audience and fm.get("audience") not in a.audience)
+                or (a.audience and with_aliases(fm).get("audience") not in a.audience)
                 or (a.owner and not set(a.owner) & {str(o) for o in as_list(fm.get("owner"))})
                 or (a.tag and not set(a.tag) & {str(t) for t in as_list(fm.get("tags"))})
                 or (a.signoff and approval_level(fm) != a.signoff)

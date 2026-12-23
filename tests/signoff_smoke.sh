@@ -320,6 +320,11 @@ S; { [ "$rc" = 1 ] && has_signoff "d.md - was checked at the merge base" && ! ha
 lv_repo ai; lv_base 'type: note\naudience: internal\napproval: human\n'; lv_ed d.md 's/^approval: human$/approval: human\
 approval: ai/'; commit "a second approval line"
 S; { [ "$rc" = 1 ] && lowered && grep -q "duplicate-key" <<< "$out"; } && ok "a level lowered by a key given twice fails the sign-off check, and the key is named" || no "duplicate approval key (rc=$rc: $out)"
+# with an alias of audience, an AI-level doc in review is no human-level one waiting for a person
+lv_repo ai; printf 'fields: {audience: {alias: aud}}\n' >> "$T/schema.local.yaml"; printf 'x\n' > "$T/x.txt"; commit base; git -C "$T" switch -q -c topic
+lv_doc a.md 'type: note\nstatus: review\naud: internal\napproval: ai\nreviewed_by: ["ai:m 2026-01-16"]\n'; commit "ai doc in review, by the alias"
+S; { [ "$rc" = 1 ] && has_signoff "a.md - is review, not signed off: \`/km review\`, then \`km approve --by ai:<model>\`"; } \
+  && ok "an alias of audience counts for the level of the sign-off check: an AI-level doc in review fails" || no "alias level in review (rc=$rc: $out)"
 # a doc moved under skip_prefixes as its level drops is still checked, by the merge base's settings
 lv_repo ai; printf 'skip_prefixes: [arch/]\n' >> "$T/schema.local.yaml"; lv_base 'type: note\naudience: internal\napproval: human\n'
 mkdir -p "$T/arch"; git -C "$T" mv d.md arch/d.md; lv_ed arch/d.md '/^approval: human/d'; commit "move under skip, lower"

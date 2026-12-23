@@ -49,7 +49,7 @@ import yaml
 from km import common
 from km.cites import fold
 from km.common import (_FM, OVERLAY_NAMES, approval_default_of, approval_level, frontmatter_problem, merged_schema,
-                       split_frontmatter, under, was_doc, with_aliases)
+                       split_frontmatter, under, was_doc)
 from km.gen_index import kept_parts, scaffolds
 from km.paths import printable
 from km.remotes import SHA, gh_run, json_lines
@@ -193,7 +193,7 @@ def level(text: str | None, schema: dict) -> str:
     fm = split_frontmatter(text)[0]
     if not isinstance(fm, dict):
         return "human"
-    return approval_level(with_aliases(fm, schema), approval_default_of(schema))
+    return approval_level(fm, approval_default_of(schema), schema)
 
 
 def label_events(repo: str, number: str) -> list | None:
