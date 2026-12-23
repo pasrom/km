@@ -655,6 +655,8 @@ brain = Path(tempfile.mkdtemp())
 bomb = "  - &a0 [x]\n" + "".join(f"  - &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]\n" for i in range(1, 13))
 (brain / "plant" / "own.md").write_text(f"---\ntype: note\ntitle: O\nstatus: review\nowner:\n{bomb}---\nbody\n", encoding="utf-8")
 (brain / "plant" / "title.md").write_text(f"---\ntype: note\ntitle:\n{bomb}status: review\nowner: BOB\n---\nbody\n", encoding="utf-8")
+(brain / "plant" / "yv.md").write_text("---\ntype: note\ntitle: Y\nstatus: review\nowner: !!bool maybe\n---\nbody\n", encoding="utf-8")
+(brain / "plant" / "hex.md").write_text(f"---\ntype: note\ntitle: 0x{'F' * 6000}\nstatus: review\nowner: BOB\n---\nbody\n", encoding="utf-8")
 (brain / "plant" / "merged.md").write_text("---\nx-o: &o {owner: BOB}\n<<: *o\ntype: note\ntitle: M\nstatus: review\n---\nbody\n", encoding="utf-8")
 subprocess.run(["git", "init", "-q", str(brain)], check=True)
 subprocess.run(["git", "-C", str(brain), "add", "-A"], check=True)
@@ -664,8 +666,9 @@ try:
     got = json.loads(out.stdout or "null") or out.stderr[-300:]
 except subprocess.TimeoutExpired:
     got = "hang"
-check(isinstance(got, list) and [(p["path"], p["owners"]) for p in got[0]] == [("plant/merged.md", ["BOB"])] and got[1] == ["plant/own.md", "plant/title.md"],
-      f"the local read: nested aliases in owner or title are not read, at once, and named; a merge key's owner is read ({got})")
+check(isinstance(got, list) and [(p["path"], p["owners"]) for p in got[0]] == [("plant/merged.md", ["BOB"])] and got[1] == ["plant/hex.md", "plant/own.md", "plant/title.md", "plant/yv.md"],
+      f"the local read: nested aliases in owner or title, a value YAML cannot build or a 6000-digit integer are not read, at once, "
+      f"and named; a merge key's owner is read ({got})")
 # a crafted frontmatter in any pull request marks that page not read; it never stops the run
 d.read_files = lambda api, repo, n: [{"filename": f"plant/page-{i}.md", "previous_filename": None, "status": "modified", "sha": f"{i:040x}"}
                                      for i in range(3)]

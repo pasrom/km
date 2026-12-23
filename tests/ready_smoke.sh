@@ -205,6 +205,22 @@ PY
 [ "$got" = human ] && ok "...and level() makes a doc over 1 MB at level ai human" || no "level of a big doc (${got:0:200})"
 rm -f "$T/big.md"
 
+# A value YAML cannot build (KeyError, IndexError, AttributeError, OverflowError from PyYAML) and an
+# integer too long for Python to turn into text, at the head or the base: one line names the doc
+bad=""
+blob 63 "${AI}x: !!bool maybe\n"; blob 64 "${AI}x: !!int \"\"\n"; blob 65 "${AI}x: !!timestamp foo\n"
+blob 66 "${AI}x: $(printf '1:%.0s' {1..300})1.0\n"; blob 67 "${AI}owner: 0x$(printf 'F%.0s' {1..6000})\n"
+blob 68 "${AI}owner: !!int \"0x$(printf 'F%.0s' {1..6000})\"\n"
+for c in "63 bool" "64 int" "65 timestamp" "66 sexagesimal" "67 long-int" "68 tagged-int"; do
+  n=${c% *}; setup "$(file a.md "$n")"; RT
+  { [ "$rc" = 1 ] && [ "$(wc -l <<< "$out")" -eq 1 ] && grep -Eq "^does not count: .*a\.md( is at level human|: its frontmatter is not read \(an integer of)" <<< "$out"; } || bad+=" ${c#* }($rc: ${out:0:200})"
+  setup "$(file a.md 1)"; base a.md "$n"; RT
+  { [ "$rc" = 1 ] && [ "$(wc -l <<< "$out")" -eq 1 ] && grep -Eq "^does not count: .*a\.md( is at level human at the base| at the base: its frontmatter is not read \(an integer of)" <<< "$out"; } \
+    || bad+=" ${c#* }-base($rc: ${out:0:200})"
+done
+[ -z "$bad" ] && ok "a value YAML cannot build (!!bool maybe, !!int \"\", !!timestamp foo, a long sexagesimal) or an integer of 6000 hex digits (plain or tagged !!int), at the head or the base: level human, one line, no traceback" \
+  || no "unbuildable value:$bad"
+
 bad=""
 setup "$(file a.md 1 removed)"; refused && grep -q "removes a.md" <<< "$out" || bad+=" removed"
 setup "$(file brains/x.md 1 renamed a.md)"; refused && grep -q "out of the docs" <<< "$out" || bad+=" moved-out"

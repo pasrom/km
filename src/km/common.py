@@ -634,6 +634,10 @@ MAX_BLOCK = 65_536       # bytes of a frontmatter block; a larger one is not par
 MAX_DEPTH = 20           # nesting of a frontmatter block; deeper is not parsed (no km field nests past 3)
 MAX_NODES = 100_000      # nodes a local block may stand for with its aliases expanded (64 KB without any hold fewer)
 MAX_SIZE = MAX_TEXT      # about the bytes of text a local block may stand for with its aliases expanded
+MAX_INT = 3000           # characters of an integer scalar; a longer one (0x and 3570 digits passes 4300 decimal ones,
+                         # past which Python will not turn an int into text) is not parsed
+_INT_TAG = "tag:yaml.org,2002:int"
+_RESOLVER = yaml.resolver.Resolver()
 
 
 def yaml_problem(block: str, aliases: bool = False) -> str | None:
@@ -645,7 +649,8 @@ def yaml_problem(block: str, aliases: bool = False) -> str | None:
     aliases expanded, would nest deeper than MAX_DEPTH, hold more than MAX_NODES nodes or about MAX_SIZE
     bytes of text (a long scalar named through nested lists), or where an alias stands for a node that
     holds it; events that cannot be read, and an alias to an anchor not defined, are then left to the
-    parser, which says why. Pass the very block the parser gets, so no other split can hide one."""
+    parser, which says why. In either mode an integer longer than MAX_INT characters is refused. Pass
+    the very block the parser gets, so no other split can hide one."""
     if len(block.encode("utf-8")) > MAX_BLOCK:
         return f"a frontmatter block over {MAX_BLOCK} bytes"
     # open collections [anchor, nodes, levels below, size]; closed anchors: (nodes, levels, size); size: the
@@ -663,6 +668,9 @@ def yaml_problem(block: str, aliases: bool = False) -> str | None:
                 anchor, nodes, below, size = open_.pop()
                 levels = below + 1
             elif isinstance(e, yaml.ScalarEvent):
+                if len(e.value) > MAX_INT and _INT_TAG == (e.tag if e.tag not in (None, "!") else
+                                                           _RESOLVER.resolve(yaml.ScalarNode, e.value, e.implicit)):
+                    return f"an integer of more than {MAX_INT} characters"
                 anchor, nodes, levels, size = e.anchor, 1, 0, len(e.value) + 2
                 total, size_all = total + 1, size_all + size
             elif isinstance(e, yaml.AliasEvent):
@@ -707,13 +715,16 @@ def frontmatter_problem(text: str, aliases: bool = False) -> str | None:
 
 def yaml_reason(exc: Exception, first_line: int = 1) -> str:
     """Why YAML refused a block, in one line: the problem, and where, with line numbers of the file
-    when the block starts on line `first_line`; for a date YAML cannot build (ValueError) its text."""
+    when the block starts on line `first_line`; for a date YAML cannot build (ValueError) its text, for
+    another value YAML cannot build (`!!bool maybe` raises KeyError) the kind of error."""
     if isinstance(exc, yaml.MarkedYAMLError):
         at = lambda m: f" (line {m.line + first_line}, column {m.column + 1})" if m else ""
         parts = [f"{exc.context}{at(exc.context_mark)}" if exc.context else "",
                  f"{exc.problem}{at(exc.problem_mark)}" if exc.problem else ""]
         return "; ".join(p for p in parts if p) or "YAML error"
-    return str(exc).strip() or type(exc).__name__
+    if isinstance(exc, (yaml.YAMLError, ValueError)):
+        return str(exc).strip() or type(exc).__name__
+    return f"a value YAML cannot build ({type(exc).__name__})"
 
 
 def split_frontmatter(text: str) -> tuple[dict | None, str, str]:
@@ -724,7 +735,7 @@ def split_frontmatter(text: str) -> tuple[dict | None, str, str]:
         return None, "", text
     try:
         fm = yaml.safe_load(m.group(2)) or {}
-    except (yaml.YAMLError, ValueError):   # ValueError: a date YAML cannot build (2026-02-30)
+    except Exception:   # noqa: BLE001 - also a value YAML cannot build: a date (ValueError), `!!bool maybe` (KeyError)
         return None, "", text
     return (fm if isinstance(fm, dict) else None), m.group(1), m.group(3)
 
@@ -739,7 +750,7 @@ def unread_reason(text: str) -> str | None:
         return why
     try:
         fm = yaml.safe_load(m.group(2))
-    except (yaml.YAMLError, ValueError) as exc:   # as split_frontmatter
+    except Exception as exc:   # noqa: BLE001 - as split_frontmatter
         return f"YAML that does not parse: {yaml_reason(exc, 2)}"
     return None if fm is None or isinstance(fm, dict) else "no mapping of fields"
 
