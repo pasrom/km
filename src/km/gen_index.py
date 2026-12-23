@@ -31,8 +31,26 @@ from km import ownership
 from km.common import INDEX_SKIP, ROOT, SKIP, fm_text, folder_of, is_article, read, split_frontmatter, tracked_md, unread_reason
 from km.paths import git, write_text
 
-_MARK = re.compile(r"(?m)^## Documents[ \t]*$")
-_NEXT_H2 = re.compile(r"(?m)^## ")
+_MARK = re.compile(r"## Documents[ \t]*")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+
+
+def _headings(text: str):
+    """(offset of the line, offset of its end, the line) for each line of `text` outside a fenced code
+    block (``` or ~~~, closed by a run of the same character at least as long with nothing after it), so
+    an example of an index in a fence is never taken for the index's own headings."""
+    pos, fence = 0, None
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        m = _FENCE.match(bare)
+        if fence is None and m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+        elif fence is not None:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = None
+        else:
+            yield pos, pos + len(bare), bare
+        pos += len(line)
 # a folder name the scaffold may carry: it lands in YAML, a heading and the parent's list unescaped
 SEGMENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 # The _index.md text `km gen-index` creates for a folder, filled from its path alone (no date, author or
@@ -68,14 +86,21 @@ def _entry(path: str, link: str, fallback: str) -> str:
     return f"- [{title}]({link})" + (f": {desc}" if desc else "")
 
 
+def _link(name: str) -> str:
+    """A file name as a link target: `%`, `#` and `?` escaped (a link reader takes `#` for an anchor and
+    `?` for a query, and decodes `%`); every other name is written as it is, as always."""
+    return name.replace("%", "%25").replace("#", "%23").replace("?", "%3F")
+
+
 def kept_parts(idx_text: str) -> tuple[str, str] | None:
     """What render keeps of an index: the text up to and with the '## Documents' heading, and from the
     next H2 on ('' when none); None without the heading."""
-    mo = _MARK.search(idx_text)
-    if not mo:
+    lines = list(_headings(idx_text))
+    at = next((i for i, (_, _, ln) in enumerate(lines) if _MARK.fullmatch(ln)), None)
+    if at is None:
         return None
-    nxt = _NEXT_H2.search(idx_text, mo.end())
-    return idx_text[:mo.end()], idx_text[nxt.start():] if nxt else ""
+    nxt = next((start for start, _, ln in lines[at + 1:] if ln.startswith("## ")), None)
+    return idx_text[:lines[at][1]], idx_text[nxt:] if nxt is not None else ""
 
 
 def render(idx_text: str, docs: list[str], subs: list[str]) -> str | None:
@@ -88,9 +113,9 @@ def render(idx_text: str, docs: list[str], subs: list[str]) -> str | None:
     lines = []
     for s in sorted(subs):
         sub = s.rsplit("/", 2)[-2]
-        lines.append(_entry(s, f"{sub}/_index.md", f"{sub}/"))
+        lines.append(_entry(s, f"{_link(sub)}/_index.md", f"{sub}/"))
     for d in sorted(docs):
-        lines.append(_entry(d, d.rsplit("/", 1)[-1], Path(d).stem.replace("-", " ").title()))
+        lines.append(_entry(d, _link(d.rsplit("/", 1)[-1]), Path(d).stem.replace("-", " ").title()))
     block = "\n".join(lines) if lines else "_None yet._"
     head, tail = parts
     return head + "\n\n" + block + "\n" + ("\n" + tail if tail else "")
@@ -136,7 +161,7 @@ def regenerate(check: bool = False, create: bool = False, stage: bool = True) ->
     files = {p for p in tracked_md() if not p.startswith(SKIP) and not p.startswith(INDEX_SKIP)}
     by_folder = _by_folder(files)
     created: list[str] = []
-    if create and not check and any(_MARK.search(read(p)) for p in files if p.rsplit("/", 1)[-1] == "_index.md"):
+    if create and not check and any(kept_parts(read(p)) is not None for p in files if p.rsplit("/", 1)[-1] == "_index.md"):
         gone = set(tracked_md(existing=False))      # tracked, deleted in the work tree: somebody's index
         while new := sorted(idx for idx, _, _ in by_folder.values() if idx not in files and idx not in gone
                             and scaffolds(idx) and (_ours(idx) or not os.path.lexists(ROOT / idx))):

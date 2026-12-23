@@ -134,6 +134,20 @@ out="$(cd "$GI" && km gen-index 2>&1)"; rc=$?
   && ok "gen-index: a number or date title, a block-scalar title or description, a number as written" || no "gen-index: non-string title ($rc: $out; $(cat "$GI/f/_index.md"))"
 out="$(cd "$GI" && git add -A && km gen-index --check 2>&1)"; rc=$?
 [ "$rc" = 0 ] && ok "gen-index --check: a number or date title" || no "gen-index --check: non-string title ($rc: $out)"
+# gen-index takes its section from a real `## Documents` heading, never from one in a fenced example, and
+# writes a file name with # or ? as a link that km validate resolves to it
+GF="$T/gf"; mkdir -p "$GF/f"; printf 'meta: {profile: idx}\ncheck_index: true\n' > "$GF/schema.local.yaml"
+idx "$GF/f/_index.md" '# F\nAn index looks like this:\n\n```markdown\n## Documents\n\n- [Example](example.md)\n```\n\n## Documents\n\n## Notes\nkept'
+printf -- '---\ntype: note\ntitle: Phase two\ntimestamp: 2026-08-26\nauthor: X\nstatus: draft\ntags: [t]\n---\nbody\n' > "$GF/f/phase#2.md"
+mkdir -p "$GF/f/s#1"; printf -- '---\ntype: note\ntitle: Sub\ntimestamp: 2026-08-26\nauthor: X\nstatus: draft\ntags: [t]\n---\nbody\n' > "$GF/f/s#1/n.md"
+idx "$GF/f/s#1/_index.md" '# S\n\n## Documents'
+( cd "$GF" && git init -q && git add -A )
+out="$(cd "$GF" && km gen-index 2>&1 && git add -A && km gen-index --check 2>&1 && km validate 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -qx -- '- \[Example\](example.md)' "$GF/f/_index.md" && grep -qx -- '- \[Phase two\](phase%232.md)' "$GF/f/_index.md" \
+  && grep -q '](s%231/_index.md)' "$GF/f/_index.md" \
+  && [ "$(grep -c '^## Documents' "$GF/f/_index.md")" = 2 ] && grep -qx kept "$GF/f/_index.md" \
+  && [ "$(sed -n '/^```markdown/,/^```$/p' "$GF/f/_index.md" | grep -c phase)" = 0 ]; } \
+  && ok "gen-index: a fenced example of the section is kept as it is, a # in a file name is escaped and resolves" || no "gen-index: fenced section or # name ($rc: $out; $(cat "$GF/f/_index.md"))"
 # nested YAML aliases in a title (they expand without end when it becomes text): gen-index lists the
 # doc under its file name, and serve leaves the accepted doc out, at once (kmt: a child process with
 # a timeout), as for a frontmatter that does not parse; a title from a merge key is still listed
