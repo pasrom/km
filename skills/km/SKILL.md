@@ -105,7 +105,7 @@ No offer for simple lookups or single-source answers, never on content from an o
 
 All writes follow CONVENTIONS.md for frontmatter, folder placement, and naming. Always confirm before writing. Commit with `docs(<scope>): <description>`.
 
-- **Status, owner:** New documents always start as `status: draft`, with `owner:` the author unless the user names someone; the confirmation shows both. Sign a doc off with `km approve <doc> --by <initials>`, another's only after their `APPROVED` review ("After the person approved" in `${CLAUDE_SKILL_DIR}/reference/review-and-pr.md`).
+- **Status, owner:** New documents always start as `status: draft`, with `owner:` the author unless the user names someone; the confirmation shows both. Sign a doc off with `km approve <doc> --by <initials>`, another's only after their `APPROVED` review ("After the person approved" in `${CLAUDE_SKILL_DIR}/reference/review-and-pr.md`), and never one the brain's human-approval bot already records as its `km/signoff` check.
 - **Save:** Auto-detect type (note/concept/decision/transcript). Unclear folder → `inbox/`
 - **Decision:** Extract title, context, alternatives, consequences. Use `type: decision`
 - **Transcript:** Extract decisions + action items. Sections: Attendees, Summary, Decisions, Actions, Transcript
