@@ -35,15 +35,23 @@ at, which `km automerge --signoff-app` requires to be the ones it merges. A doc 
 listed and left to ci's sign-off check (`km validate --signoff-since`). Files that are no doc (an image,
 a control file), a removed doc, a doc moved into or out of the docs and an index changed beyond its
 list are listed as not judged: they are not docs this check signs, and the automerge workflow leaves
-them to a person. The conclusion is success when every changed doc at level human is signed off (also
-when there is none), failure otherwise, and failure when anything could not be read (fail closed).
+them to a person. A doc at level human that no approval signs but that carries a sign-off committed in
+the pull request (committed(): the served status, a person's approved_by and an approved_digest of its
+text at the head, as `km approve` writes them) is listed as ci's to judge, not as signed: the text
+names no row for it, so automerge still leaves it to a person. The conclusion is success when an
+approval signs off every changed doc at level human (and at least one changed); neutral when the bot
+signs nothing because every such doc carries a committed sign-off or none changed ("nothing for the
+bot": GitHub counts neutral as passing for a required check, and it does not read as signed);
+failure otherwise: a doc at level human with neither, a file not judged here (a control file, a doc
+moved into or out of the docs, a removed doc, a moved index or one beyond its list), and anything
+that could not be read (fail closed).
 
 Reads the pull request as data through `gh`, never checks it out, and prints no doc text: paths are
 JSON-quoted, logins, review ids and commit ids are GitHub's. Prints the conclusion and the summary.
 --github-output FILE appends the workflow's step outputs: post (1 to post a check), conclusion, head,
 seen (what the decision rests on, which the act job reads again: seen()), and title, summary and text
 base64-encoded. The text holds one JSON line per signed-off doc, which
-`km automerge --signoff-app` reads. Exit 0 on success, 1 on failure, 2 on a usage error.
+`km automerge --signoff-app` reads. Exit 0 on success or neutral, 1 on failure, 2 on a usage error.
 """
 from __future__ import annotations
 
@@ -54,16 +62,18 @@ import re
 import sys
 import urllib.parse
 
-from km.common import owners_of, people_problem, split_frontmatter
+from km.common import approved_digest, as_list, is_ai_approver, owners_of, people_problem, split_frontmatter, with_aliases
 from km.paths import printable
 from km.gen_index import scaffolds
 from km.ready import (MAX_FILES, SHA, base_changes, base_schema, control, index_skipped, is_doc, is_index, kept, level,
-                      lines, raw, terms_file)
+                      lines, raw, safe_frontmatter, terms_file)
 
 CHECK = "km/signoff"               # the check run's name; km automerge looks for it
 MAX_COMMITS = 250                  # the pull request commits API lists at most 250
 MAX_SUMMARY = 60_000               # GitHub caps a check run's summary and text at 65535 characters each
 DECIDING = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
+NOTHING = "nothing for the bot: no doc at level human waits for a GitHub approval"
+COMMITTED = "a sign-off committed in the pull request, not by the bot: ci judges it, a person merges"
 
 
 def one(*args: str) -> object | None:
@@ -154,8 +164,9 @@ def changed_at(repo: str, base: str, commit: str, cache: dict) -> set[str] | Non
     if commit not in cache:
         got = one("api", f"repos/{repo}/compare/{base}...{commit}?per_page=1", "--jq",
                   "{n: (.files | length), files: [.files[] | .filename, (.previous_filename // empty)]} | tojson")
-        ok = isinstance(got, dict) and isinstance(got.get("files"), list) and isinstance(got.get("n"), int) and got["n"] < MAX_FILES
-        cache[commit] = {str(f) for f in got["files"]} if ok else None
+        listed = got.get("files") if isinstance(got, dict) else None
+        n = got.get("n") if isinstance(got, dict) else None
+        cache[commit] = {str(f) for f in listed} if isinstance(listed, list) and isinstance(n, int) and n < MAX_FILES else None
     return cache[commit]
 
 
@@ -173,8 +184,29 @@ def owners(text: str | None) -> list[str]:
     return owners_of(fm) if isinstance(fm, dict) else []
 
 
+def committed(text: str | None, schema: dict) -> bool:
+    """Whether a doc's text at the head carries a sign-off committed in the pull request, as `km approve`
+    writes it: the served status of the base's gate, a person's approved_by (not ai:<model> alone) and
+    an approved_digest that is the digest of this text, all read through the base schema's aliases.
+    Whether the approval was given in a commit of its own, and not copied, is ci's sign-off check
+    (`km validate --signoff-since`), which reads the history; nothing here vouches for who wrote it."""
+    try:
+        got = safe_frontmatter(text)
+        if got is None:
+            return False
+        fm, body = with_aliases(got[0], schema), got[1]
+        gate = schema.get("gate")
+        gate = gate if isinstance(gate, dict) else {}
+        by = fm.get("approved_by")
+        return (fm.get("status") == gate.get("served_status", "accepted") and not is_ai_approver(by)
+                and any(str(w).strip() for w in as_list(by) if w is not None)
+                and "approved_digest" in fm and str(fm["approved_digest"]) == approved_digest(fm, body, schema))
+    except (ValueError, TypeError, RecursionError):   # a value the digest cannot take: no sign-off
+        return False
+
+
 def judge(doc: dict, reviews: list[dict], people: dict[str, str], maintainers: set[str], author: str,
-          pushed: tuple[set[str], bool], repo: str, schema: dict, base: str, cache: dict) -> dict:
+          pushed: tuple[set[str], bool], repo: str, base: str, cache: dict) -> dict:
     """The first approval that signs DOC off ({path, blob, now, then, new}), or why none does."""
     if pushed[1]:
         return {"signed": False, "why": ["a commit of the pull request is linked to no account for its author or "
@@ -228,9 +260,20 @@ def judge(doc: dict, reviews: list[dict], people: dict[str, str], maintainers: s
 
 
 def decide(repo: str, number: str) -> dict:
-    """{post, conclusion, head, title, rows, reasons}: rows are (path, level, verdict dict or a note)."""
+    """{post, conclusion, head, title, rows, reasons}: rows are (path, level, verdict dict or a note). An
+    unexpected error is a failure, posted once the head is known, so it replaces an older success."""
     out: dict = {"post": False, "conclusion": "failure", "head": "", "title": "", "rows": [], "reasons": [], "seen": "",
                  "pr": int(number), "base_ref": "", "base_sha": ""}
+    try:
+        return decided(repo, number, out)
+    except Exception as e:   # noqa: BLE001 - fail closed on anything
+        out.update(conclusion="failure", title="", rows=[])
+        out["reasons"].append(f"km signoff stopped on an unexpected error ({type(e).__name__}): the bot fails closed")
+        return out
+
+
+def decided(repo: str, number: str, out: dict) -> dict:
+    """decide's reads and verdict, filling OUT as it goes (the head first, so a failure can be posted)."""
     why = out["reasons"]
     default = one("api", f"repos/{repo}", "--jq", ".default_branch | tojson")
     pr = pull(repo, number)
@@ -274,7 +317,9 @@ def decide(repo: str, number: str) -> dict:
     out["base_sha"] = base
     cmp = one("api", f"repos/{repo}/compare/{base}...{head}?per_page=1", "--jq",
               "{mb: .merge_base_commit.sha, files: [.files[] | {filename, previous_filename, status, sha}]} | tojson")
-    files = cmp.get("files") if isinstance(cmp, dict) else None
+    if not isinstance(cmp, dict):
+        cmp = {}
+    files = cmp.get("files")
     if not isinstance(files, list) or len(files) != pr.get("changed_files") or len(files) >= MAX_FILES:
         why.append("its file list could not be read in full")
         return out
@@ -344,7 +389,11 @@ def decide(repo: str, number: str) -> dict:
             why.append("its reviews or commits could not be read in full")
             return out
         for d in humans:
-            out["rows"].append((d["path"], "human", judge(d, reviews, people, maintainers, author, pushed, repo, schema, base, cache)))
+            v = judge(d, reviews, people, maintainers, author, pushed, repo, base, cache)
+            # no approval signs it, but the pull request committed a sign-off: ci's check judges that one
+            if not v["signed"] and committed(d["now"], schema):
+                v = {"signed": True, "committed": True}
+            out["rows"].append((d["path"], "human", v))
     again = pull(repo, number)
     if again is None or again.get("head") != head or again.get("base") != pr.get("base") or reviews_of(repo, number) != got \
             or base_changes(repo, number) != changes:
@@ -352,12 +401,20 @@ def decide(repo: str, number: str) -> dict:
         why.append("the head, the base or the reviews changed while it was read: the next run decides")
         return out
     signed = sum(1 for _, lv, v in out["rows"] if lv == "human" and v["signed"])
-    # a file km does not judge here (a control file, a moved or removed doc, an index beyond its list or
+    by_commit = sum(1 for _, lv, v in out["rows"] if lv == "human" and v.get("committed"))
+    # a file km does not judge here (a control file, a doc moved into or out of the docs, a removed doc, an index beyond its list or
     # under index_skip_prefixes) is a person's merge: no success
     unjudged = [p for p, lv, v in out["rows"] if lv == "" and v != "no doc: not judged here"]
     out["conclusion"] = "success" if signed == len(humans) and not unjudged else "failure"
-    out["title"] = (f"{signed} of {len(humans)} docs at level human signed off" if humans
-                    else "no doc at level human changed")
+    if out["conclusion"] == "success" and signed == by_commit:
+        # every doc at level ai or signed in the pull request's commits: neutral, which a required check
+        # counts as passing without it reading as signed
+        out["conclusion"], out["title"] = "neutral", NOTHING
+    elif humans:
+        out["title"] = f"{signed} of {len(humans)} docs at level human signed off" + \
+            (f", {by_commit} of them by a sign-off committed in the pull request" if by_commit else "")
+    else:
+        out["title"] = "no doc at level human changed, and a file the bot does not judge makes it a person's merge"
     return out
 
 
@@ -372,6 +429,10 @@ def summary(result: dict) -> str:
         name = json.dumps(path, ensure_ascii=False)
         if isinstance(v, str):
             out.append(f"{name}: {v}")
+        elif v.get("committed"):
+            out.append(f"{name}: no approval signs it, and it carries a sign-off committed in the pull request "
+                       f"(the served status, a person's approved_by, an approved_digest of this text): ci's "
+                       f"sign-off check judges that one, and a person merges it")
         elif v["signed"]:
             out.append(f"{name}: signed off by {v['by']} ({v['initials']}), review {v['review']} "
                        f"at {v['commit'][:7]}; {v['how']} at the head")
@@ -383,17 +444,23 @@ def summary(result: dict) -> str:
     return (f"{result['title']} at {result['head'][:7]}.\n\n```\n{body}\n```\n\n"
             "A doc at level human is signed off by an approving review with no text, from a login in the people "
             "map that owns the doc or is a maintainer, not the author or a committer of the pull request, given on "
-            "a commit where the pull request had changed the doc and whose doc is the head's, blob for blob. km's README has "
-            "the rules (the signoff workflow).")
+            "a commit where the pull request had changed the doc and whose doc is the head's, blob for blob. A doc that "
+            "carries a sign-off committed in the pull request (`km approve`) is ci's to judge and a person's to merge: "
+            "it fails nothing here. km's README has the rules (the signoff workflow).")
 
 
 def text(result: dict) -> str:
     """The machine part km automerge reads: a JSON line naming the pull request, the base branch and the
-    commit it was judged at, then one JSON line per signed-off doc."""
+    commit it was judged at, then one JSON line per signed-off doc. A doc with a sign-off committed in the
+    pull request gets a line of its own with no signer and no review (signed_rows never reads it as
+    signed): frontmatter the author wrote is no sign-off by the bot, and a person merges it."""
     rows = [json.dumps({"pr": result["pr"], "base_ref": result["base_ref"], "base_sha": result["base_sha"]})]
-    rows += [json.dumps({"doc": p, "by": v["by"], "initials": v["initials"], "review": v["review"], "commit": v["commit"]},
-                       ensure_ascii=False)
-            for p, lv, v in result["rows"] if lv == "human" and isinstance(v, dict) and v.get("signed")]
+    for p, lv, v in result["rows"]:
+        if lv != "human" or not isinstance(v, dict) or not v.get("signed"):
+            continue
+        rows.append(json.dumps({"doc": p, "committed": COMMITTED} if v.get("committed") else
+                               {"doc": p, "by": v["by"], "initials": v["initials"], "review": v["review"], "commit": v["commit"]},
+                               ensure_ascii=False))
     body = "\n".join(rows)
     return f"```\n{body}\n```" if len(body) <= MAX_SUMMARY else "```\n```"
 
@@ -412,7 +479,7 @@ def judged_for(check_text: str | None) -> dict:
 
 def signed_rows(check_text: str | None) -> list[dict]:
     """The rows a km/signoff check's text lists as signed off, {doc, by, review, ...} (km automerge's read
-    of `text`); a row without a doc, a login and a review id is left out."""
+    of `text`); a row without a doc, a login and a review id, or one marked committed, is left out."""
     found = []
     for line in (check_text or "").split("\n"):
         if line.startswith("{"):
@@ -421,7 +488,7 @@ def signed_rows(check_text: str | None) -> list[dict]:
             except ValueError:
                 continue
             if isinstance(row, dict) and isinstance(row.get("doc"), str) and isinstance(row.get("by"), str) \
-                    and isinstance(row.get("review"), int):
+                    and isinstance(row.get("review"), int) and "committed" not in row:
                 found.append(row)
     return found
 
@@ -446,7 +513,7 @@ def main() -> int:
                     f"base_ref={result['base_ref']}\nbase_sha={result['base_sha']}\n"
                     f"seen={b64(result['seen'])}\n"
                     f"title={b64(result['title'] or 'not decided')}\nsummary={b64(s)}\ntext={b64(text(result))}\n")
-    return 0 if result["conclusion"] == "success" else 1
+    return 0 if result["conclusion"] in ("success", "neutral") else 1
 
 
 if __name__ == "__main__":

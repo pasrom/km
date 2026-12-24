@@ -155,8 +155,44 @@ blobs; cp "$F/contents_product_a.md_ref_${BASE}__json" "$F/contents_product_a.md
 # other docs and files
 setup 17; printf -- '---\ntype: note\ntitle: "N"\nowner: AAA\nstatus: accepted\naudience: internal\napproval: ai\n---\nx\n' > "$F/git_blobs_$AIBLOB"
 files '{"filename":"product/n.md","status":"added","sha":"'"$AIBLOB"'"}'; reviews
-run; [ "$rc" = 0 ] && [ "$(head -1 <<<"$out")" = success ] && grep -q "no doc at level human changed" <<<"$out" \
-  && grep -qF '"product/n.md": level ai' <<<"$out" && ok "a pull request with no doc at level human passes (an approval click never breaks the ai path)" || no "ai only ($out)"
+run; [ "$rc" = 0 ] && [ "$(head -1 <<<"$out")" = neutral ] && grep -q "^nothing for the bot: no doc at level human waits for a GitHub approval at aaaaaaa" <<<"$out" \
+  && grep -qF '"product/n.md": level ai' <<<"$out" && ok "a pull request with no doc at level human is neutral, nothing for the bot (an approval click never breaks the ai path)" || no "ai only ($out)"
+# a doc at level human signed off in a commit of the pull request (km approve): ci's sign-off check judges
+# it, so the bot posts a success that lists no row for it (automerge still leaves it to a person)
+# committed [BY] [STATUS]: the head's doc accepted with approved_by BY and the digest of its text
+committed(){ local extra="approved_by: \"${1:-BBB}\"\napproved_at: 2026-01-02\n" d
+  d="$(page BBB customer "${2:-accepted}" "$extra" | kmpy -c 'import sys; from km.common import approved_digest, split_frontmatter
+fm, _, body = split_frontmatter(sys.stdin.read()); print(approved_digest(fm, body))')"
+  page BBB customer "${2:-accepted}" "${extra}approved_digest: \"$d\"\n" > "$F/git_blobs_$BLOB"; }
+setup 23; committed; reviews; run --github-output "$T/out23"
+{ [ "$rc" = 0 ] && [ "$(head -1 <<<"$out")" = neutral ] && grep -qx conclusion=neutral "$T/out23" && grep -q "^nothing for the bot: no doc at level human waits for a GitHub approval" <<<"$out" \
+  && grep -qF '"product/a.md": no approval signs it, and it carries a sign-off committed in the pull request' <<<"$out" \
+  && [ "$(sed -n 's/^text=//p' "$T/out23" | base64 -d | grep '"doc"' | jq -c .)" = '{"doc":"product/a.md","committed":"a sign-off committed in the pull request, not by the bot: ci judges it, a person merges"}' ] \
+  && [ "$(sed -n 's/^text=//p' "$T/out23" | base64 -d | kmpy -c 'import sys; from km.signoff import signed_rows; print(len(signed_rows(sys.stdin.read())))')" = 0 ]; } \
+  && ok "a doc at level human with a committed sign-off and no approval: neutral, nothing for the bot, with no signed row for automerge" || no "committed ($out)"
+kmpy -c 'import sys; from km.signoff import signed_rows
+sys.exit(len(signed_rows("{\"doc\": \"a.md\", \"by\": \"Bob\", \"review\": 5, \"committed\": \"x\"}")))' \
+  && ok "...and a row marked committed is never read as signed, even with a signer and a review" || no "signed_rows reads a committed row"
+setup 23b; committed; reviews; sed -i.bak 's/The lamp./The lamp is red./' "$F/git_blobs_$BLOB"
+unsigned "...not when its text changed after that sign-off (the digest no longer matches)" "no approving review"
+setup 23c; committed "ai:model"; reviews
+unsigned "...not with an AI approver on a doc at level human" "no approving review"
+setup 23d; committed BBB review; reviews
+unsigned "...not in review, whatever reviewed_by says (ci passes it, a person has yet to approve)" "no approving review"
+setup 23e; committed; reviews; printf 'gate:\n  served_status: published\n' >> "$F/contents_schema.local.yaml_ref_$BASE"
+unsigned "...not when the base's gate serves another status" "no approving review"
+setup 23f; committed; reviews; sed -i.bak 's/^approved_at: 2026-01-02$/approved_at: \&a 2026-01-02/' "$F/git_blobs_$BLOB"
+unsigned "...not when its frontmatter is not read safely (a YAML anchor)" "no approving review"
+setup 23g; committed; reviews; sed -i.bak 's/"changed_files":1/"changed_files":2/' "$F/pulls_9"
+files '{"filename":"product/a.md","status":"modified","sha":"'"$BLOB"'"}' '{"filename":"CLAUDE.md","status":"modified","sha":"'"$AIBLOB"'"}'
+run; { [ "$rc" = 1 ] && [ "$(head -1 <<<"$out")" = failure ] && grep -qF '"CLAUDE.md": a control file: not judged here' <<<"$out"; } \
+  && ok "...and a control file beside it is still a failure (the maintainer's merge)" || no "committed + control file ($out)"
+setup 23h; committed; signed "an approval that signs the doc is listed first, even beside a committed sign-off (automerge can take it)"
+setup 23i; committed; sed -i.bak 's/"changed_files":1/"changed_files":2/' "$F/pulls_9"
+page BBB customer review > "$F/git_blobs_$AIBLOB"; page BBB customer accepted > "$F/contents_product_b.md_ref_$BASE"
+files '{"filename":"product/a.md","status":"modified","sha":"'"$BLOB"'"}' '{"filename":"product/b.md","status":"modified","sha":"'"$AIBLOB"'"}'
+reviews; run; [ "$rc" = 1 ] && grep -q "^1 of 2 docs at level human signed off, 1 of them by a sign-off committed in the pull request" <<<"$out" \
+  && grep -qF '"product/b.md": not signed off' <<<"$out" && ok "...and a doc beside it with neither still fails the check" || no "committed + unsigned ($out)"
 setup 18; sed -i.bak 's/"changed_files":1/"changed_files":2/' "$F/pulls_9"
 files '{"filename":"product/a.md","status":"modified","sha":"'"$BLOB"'"}' '{"filename":"CLAUDE.md","status":"modified","sha":"'"$AIBLOB"'"}'
 run; { [ "$rc" = 1 ] && grep -qF '"CLAUDE.md": a control file: not judged here' <<<"$out" && grep -qF '"product/a.md": signed off by Bob' <<<"$out"; } \
@@ -184,6 +220,17 @@ setup 20b; sed -i.bak 's/"ref":"main"/"ref":"feature"/' "$F/pulls_9"; run --gith
 setup 21; reviews '{"id":5,"user":{"login":"Bob"},"state":"APPROVED","commit_id":"'"$HEAD"'","body":""}' \
   '{"id":7,"user":{"login":"Carol"},"state":"APPROVED","commit_id":"'"$HEAD"'","body":"`@x` <b>"}'
 run; ! grep -q '`@x`\|<b>' <<<"$out" && ok "a review's text never reaches the summary" || no "review text echoed ($out)"
+setup 21b; blobs; out="$(cd "$T" && PATH="$T/bin:$PATH" kmpy -c 'import sys, km.signoff as s
+def boom(*a): raise RecursionError("x")
+s.base_schema = boom; sys.argv = ["km signoff", "o/r", "9", "--github-output", sys.argv[1]]; sys.exit(s.main())' "$T/out21b" 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && grep -qx post=1 "$T/out21b" && grep -qx conclusion=failure "$T/out21b" && grep -qx "head=$HEAD" "$T/out21b" \
+  && grep -q "stopped on an unexpected error (RecursionError): the bot fails closed" <<<"$out"; } \
+  && ok "an unexpected error is a failure posted on the head (it replaces an older success)" || no "unexpected error ($out)"
+kmpy -c 'import km.signoff as s
+def boom(*a, **k): raise TypeError("x")
+s.approved_digest = boom
+t = "---\nstatus: accepted\napproved_by: BBB\napproved_digest: \"x\"\n---\nb\n"
+raise SystemExit(s.committed(t, {}))' && ok "a digest that raises is no committed sign-off (fails closed)" || no "committed raises"
 setup 22; sed -i.bak 's/"state":"open"/"state":"closed"/' "$F/pulls_9"; run --github-output "$T/out22"
 grep -qx post= "$T/out22" && ok "a closed pull request posts nothing" || no "closed ($(cat "$T/out22"))"
 run(){ out="$(cd "$T" && PATH="$T/bin:$PATH" km signoff o/r 9x 2>&1)"; rc=$?; }; run
@@ -228,6 +275,11 @@ setup 36e; touch "$F/pulls_9_comments_per_page_100.fail"; decided; act
 [ "$rc" = 0 ] && grep -q '^POST check-runs .*"conclusion":"failure"' "$F/writes" && ok "act: a decide that could not read posts a failure" || no "act unreadable ($out; $(cat "$F/writes" 2>/dev/null))"
 setup 37; decided; act failure
 { [ "$rc" = 0 ] && grep -q '"conclusion":"failure"' "$F/writes" && ! grep -q '^workflow' "$F/writes"; } && ok "act: a failure is posted and starts no automerge" || no "act failure ($(cat "$F/writes"))"
+setup 37b; committed; reviews; decided; act
+{ [ "$rc" = 0 ] && grep -q '^POST check-runs .*"conclusion":"neutral"' "$F/writes" && ! grep -q '^workflow' "$F/writes"; } \
+  && ok "act: a neutral (nothing for the bot) is posted and starts no automerge" || no "act neutral ($out; $(cat "$F/writes" 2>/dev/null))"
+setup 37c; committed; reviews; decided; sed -i.bak "s/\"sha\":\"$HEAD\"/\"sha\":\"$OLD\"/" "$F/pulls_9"; act
+[ "$rc" = 0 ] && [ ! -e "$F/writes" ] && ok "act: a neutral, like a success, is not posted after a push" || no "act neutral moved ($out)"
 setup 38; decided; AUTOMERGE= act; ! grep -q '^workflow' "$F/writes" && ok "act: without KM_AUTOMERGE=1 it starts no automerge" || no "act no automerge"
 setup 39; decided; act bogus; [ "$rc" = 1 ] && [ ! -e "$F/writes" ] && ok "act: a conclusion other than success or failure posts nothing" || no "act bogus ($rc)"
 

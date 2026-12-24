@@ -490,6 +490,7 @@ setup 91; doc human; signoff_check 8 success; blocks_so(){ out="$(cd "$T" && PAT
   if [ "$rc" = 1 ] && [ "$(grep -c '^- ' <<<"$out")" = 1 ] && grep -qE -- "^- $2" <<<"$out"; then ok "$1"; else no "$1 (exit $rc: $out)"; fi; }
 blocks_so "a km/signoff check by another App does not count" "no km/signoff check by the sign-off App on the head"
 setup 92; doc human; signoff_check 7 failure; blocks_so "a failed km/signoff does not merge" "the km/signoff check on the head is failure, not success"
+setup 92b; doc human; signoff_check 7 neutral; blocks_so "a neutral km/signoff (nothing for the bot) does not merge a doc at level human" "the km/signoff check on the head is neutral, not success"
 setup 93; doc human; signoff_check 7 success product/other.md; blocks_so "a km/signoff that does not list the doc does not merge" "km/signoff does not list product/a.md as signed off"
 setup 93b; doc human; META='{"pr":8,"base_ref":"main","base_sha":"'"$BASE"'"}' signoff_check 7 success
 blocks_so "a km/signoff given for another pull request does not count" "the km/signoff check on the head was not given for this pull request into main"
@@ -527,6 +528,11 @@ blocks_so "an approval superseded by a later one of the same reviewer no longer 
 setup 93i; doc human; META='{"pr":9,"base_ref":"main","base_sha":"'"$BASE"'"}'; signoff_check 7 success
 jq -c '.check_runs[0].output.text |= sub(",\"review\":5"; "")' "$F/$SO" > "$F/x" && mv "$F/x" "$F/$SO"
 blocks_so "a check row without the review it rests on signs nothing off" "km/signoff does not list product/a.md as signed off"
+# a success that lists no row for the doc: what km signoff posts for a sign-off committed in the pull
+# request (nothing for the bot), which stays a person's merge
+setup 93p; doc human; signoff_check 7 success; jq -c '.check_runs[0].output.text |= sub("\n[{]\"doc\"[^\n]*"; "\n{\"doc\": \"product/a.md\", \"committed\": \"a sign-off committed in the pull request, not by the bot: ci judges it, a person merges\"}")' "$F/$SO" > "$F/x" && mv "$F/x" "$F/$SO"
+grep -q committed "$F/$SO" || no "93p fixture: the committed row was not written"
+blocks_so "a green km/signoff with no row for the doc (a committed sign-off, nothing for the bot) does not merge it" "km/signoff does not list product/a.md as signed off"
 setup 93j; doc human; signoff_check 7 success; N=4 bobs '{"id":5,"user":{"login":"Bob"},"state":"DISMISSED","body":""}'
 blocks_so "a review dismissed while the checks were read: no merge" "a review a sign-off rests on changed while it was read"
 setup 93k; doc human; signoff_check 7 success; run --signoff-app 7 --github-output "$T/out93k"
