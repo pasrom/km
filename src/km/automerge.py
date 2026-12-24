@@ -20,7 +20,10 @@ condition holds:
   of it the tip descends from, the default branch having changed since no path of the pull request
   and no control file (km.signoff); a check run of
   that name by any other App or by a workflow does not count;
-- the last `Last reviewed: <sha>` line of its body names the full head commit;
+- the last `Last reviewed: <sha>` line of its body names the full head commit (the AI review's marker,
+  `/km pr`); waived only where --signoff-app's km/signoff check signs off every changed doc, none at
+  level ai: each person approved the very text at the head (km.signoff), so the marker adds nothing;
+  a doc at level ai beside them keeps it;
 - the base's ci.yml runs the sign-off check (`km validate --signoff-since`), and on exactly the head
   commit (its check runs and commit statuses, not the pull request's checks, which follow a push) every
   check run of km's ci workflow passed, its sign-off job `validate` among them, and every other check
@@ -286,21 +289,29 @@ def decide(repo: str, number: str, own: str, wait: float, expect_tip: str | None
     elif changed:
         why.append("its base was changed after it was opened (ci may have passed against another base)")
     lr = last_reviewed(pr.get("body"))
+    marker = []                          # the AI review's marker: waived below where km/signoff signs every doc
     if lr is None:
-        why.append("its body has no `Last reviewed:` line")
+        marker.append("its body has no `Last reviewed:` line")
     elif lr == "":
-        why.append("the last `Last reviewed:` line of its body names no full commit sha")
+        marker.append("the last `Last reviewed:` line of its body names no full commit sha")
     elif lr != head.lower():
-        why.append(f"Last reviewed {lr[:7]} is not the head {head[:7]}")
+        marker.append(f"Last reviewed {lr[:7]} is not the head {head[:7]}")
     # the base judged at the tip the workflow runs at; a pull request against another branch at its own
     signers: list[dict] = []             # the km/signoff rows the merge rests on
     if t:                                # without a tip: its own reason above, no merge
         humans: list[str] | None = [] if signoff_app is not None else None
-        counts, line = verdict(repo, number, head, ai_only=True, base=t if pr.get("base") == default else None, humans=humans)
+        ais: list[str] = []
+        counts, line = verdict(repo, number, head, ai_only=True, base=t if pr.get("base") == default else None,
+                               humans=humans, ais=ais)
         if not counts:
             why.append(f"the label does not count without a person: {line}")
         elif humans and signoff_app is not None:
-            why += signoff_reasons(repo, number, head, signoff_app, humans, default, t, signers)
+            signed = signoff_reasons(repo, number, head, signoff_app, humans, default, t, signers)
+            why += signed
+            # every changed doc signed off by a person's approval of the head's text, none at level ai
+            if not signed and not ais:
+                marker = []
+    why += marker
     asked = requested_changes(repo, number)
     if asked is None:
         why.append("its reviews could not be read")
@@ -343,7 +354,8 @@ def comment(result: dict) -> str:
     rows = "\n".join(json.dumps(r) for r in result["reasons"])
     return (f"{MARKER}\nNot merged by the automerge workflow. It merges a `{LABEL}` pull request by itself only "
             f"when every changed doc is at level ai or, where the sign-off bot is set up, signed off by a person's "
-            f"approval ({SIGNOFF_CHECK}), no control file changed, `Last reviewed` names the head, "
+            f"approval ({SIGNOFF_CHECK}), no control file changed, `Last reviewed` names the head (not needed where "
+            f"{SIGNOFF_CHECK} signs off every changed doc), "
             f"ci passed and nothing else stops it. These do not hold at {result['head'][:7]}:\n\n"
             f"```\n{rows}\n```\n\n"
             f"It checks again when ci completes on a new push, when `{LABEL}` is applied again, or when the pull "

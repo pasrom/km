@@ -533,6 +533,20 @@ blocks_so "a check row without the review it rests on signs nothing off" "km/sig
 setup 93p; doc human; signoff_check 7 success; jq -c '.check_runs[0].output.text |= sub("\n[{]\"doc\"[^\n]*"; "\n{\"doc\": \"product/a.md\", \"committed\": \"a sign-off committed in the pull request, not by the bot: ci judges it, a person merges\"}")' "$F/$SO" > "$F/x" && mv "$F/x" "$F/$SO"
 grep -q committed "$F/$SO" || no "93p fixture: the committed row was not written"
 blocks_so "a green km/signoff with no row for the doc (a committed sign-off, nothing for the bot) does not merge it" "km/signoff does not list product/a.md as signed off"
+# the AI review's marker: where km/signoff signs off every changed doc, each person approved the head's
+# text, so no `Last reviewed:` line is needed; a doc at level ai beside them keeps it
+nolr(){ sed -i.bak "s/Last reviewed: $HEAD//" "$F/pulls_9"; }
+setup 99; doc human; signoff_check 7 success; nolr; run --signoff-app 7
+[ "$rc" = 0 ] && [ "$out" = merge ] && ok "docs at level human all signed off by km/signoff merge without a Last reviewed line" || no "no marker, all signed (exit $rc: $out)"
+setup 99b; doc human; signoff_check 7 success; sed -i.bak "s/Last reviewed: $HEAD/Last reviewed: $OTHER/" "$F/pulls_9"; run --signoff-app 7
+[ "$rc" = 0 ] && [ "$out" = merge ] && ok "...and with a stale one" || no "stale marker, all signed (exit $rc: $out)"
+setup 99c; doc human; signoff_check 7 success; nolr; twofiles product/b.md
+printf -- '---\ntype: note\ntitle: "B"\nstatus: accepted\naudience: internal\napproval: ai\n---\nb\n' > "$F/git_blobs_$OTHER"
+blocks_so "...not with a doc at level ai beside them (the line marks its AI review)" "its body has no .Last reviewed:. line"
+setup 99d; doc human; signoff_check 7 failure; nolr; run --signoff-app 7
+[ "$rc" = 1 ] && grep -q "^- its body has no .Last reviewed:. line" <<<"$out" && grep -q "^- the km/signoff check on the head is failure" <<<"$out" \
+  && ok "...nor when km/signoff does not sign them off" || no "no marker, unsigned (exit $rc: $out)"
+setup 99e; nolr; blocks_so "a pull request of docs at level ai still needs it with --signoff-app" "its body has no .Last reviewed:. line"
 setup 93j; doc human; signoff_check 7 success; N=4 bobs '{"id":5,"user":{"login":"Bob"},"state":"DISMISSED","body":""}'
 blocks_so "a review dismissed while the checks were read: no merge" "a review a sign-off rests on changed while it was read"
 setup 93k; doc human; signoff_check 7 success; run --signoff-app 7 --github-output "$T/out93k"

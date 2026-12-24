@@ -41,7 +41,9 @@ name: automerge
 # signoff.yml), a doc at level human no longer waits for the maintainer: it merges once the head carries
 # a successful km/signoff check by that App that lists it, a person's approval. That needs km 1.28.0 or
 # later pinned in ci.yml; with an older one it merges nothing while the variable is set, with a notice.
-# The act job reads the reviews the sign-off rests on again right before the merge. The repository
+# Where km/signoff signs off every changed doc (none at level ai), the body needs no `Last reviewed:`
+# line: each person approved the head's text. The act job reads the reviews the sign-off rests on again
+# right before the merge. The repository
 # variable KM_BOTS_OFF=1 stops this workflow, like every km bot: nothing merges by itself.
 #
 # It runs after the ci workflow completes for a pull request, when km:ready is applied, when a draft
@@ -410,7 +412,7 @@ jobs:
           if got="$(jq -n --arg sha "$HEAD" '{merge_method: "rebase", sha: $sha}' \
               | GH_TOKEN="${MERGE_TOKEN:-$GH_TOKEN}" gh api -X PUT "repos/$REPO/pulls/$PR/merge" --input - 2>&1)"; then
             echo "merged #$PR at $HEAD"
-            post "$marker"$'\n'"Merged by the automerge workflow (rebase) at $HEAD: every changed doc is at level ai or signed off by a person's approval (km/signoff), no control file changed, \`Last reviewed\` names the head and ci passed."
+            post "$marker"$'\n'"Merged by the automerge workflow (rebase) at $HEAD: every changed doc is at level ai or signed off by a person's approval (km/signoff), no control file changed, \`Last reviewed\` names the head (not needed where km/signoff signs off every changed doc) and ci passed."
             if [ -n "$unminted" ]; then
               echo "::error::KM_AUTOMERGE_APP is 1 but no App token was minted: merged with GITHUB_TOKEN, so no push run follows. Restrict the environment automerge to the default branch first (GitHub creates a missing one open to every branch), then add its secrets CI_APP_CLIENT_ID and CI_APP_PRIVATE_KEY (see the top of this workflow)"
               exit 1
