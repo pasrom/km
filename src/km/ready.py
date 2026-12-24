@@ -233,13 +233,14 @@ def label_events(repo: str, number: str) -> list | None:
 
 
 def verdict(repo: str, number: str, head: str | None, ai_only: bool = False, base: str | None = None,
-            humans: list[str] | None = None) -> tuple[bool, str]:
+            humans: list[str] | None = None, ais: list[str] | None = None) -> tuple[bool, str]:
     """(whether the label counts, why). AI_ONLY (the automerge workflow's question, narrower than the
     queue's): whoever set it, it counts only on the levels path, no control file and every changed doc
     at level ai, and every other changed file is a media file (MEDIA); BASE, a commit judged in place of
     the pull request's base (the default branch's tip the workflow runs at). HUMANS (with AI_ONLY): a
     changed doc at level human does not stop it but is added to this list, for the caller to require a
-    person's sign-off on each (km automerge's km/signoff check)."""
+    person's sign-off on each (km automerge's km/signoff check). AIS: each changed doc at level ai is
+    added to it (an index whose list alone changed is neither)."""
     pr = lines("api", f"repos/{repo}/pulls/{number}", "--jq",   # the fields used, no more to parse
                "{user: {login: .user.login}, head: {sha: .head.sha}, base: {sha: .base.sha}, changed_files} | tojson")
     if not pr or not isinstance(pr[0], dict):
@@ -259,7 +260,7 @@ def verdict(repo: str, number: str, head: str | None, ai_only: bool = False, bas
     if who != author and not automated and not ai_only:
         return True, f"{LABEL} applied by {printable(actor)}, not the author"
     counts, why = by_level(repo, number, head, pr, events, media_only=ai_only, base_at=base,
-                           humans=humans if ai_only else None)
+                           humans=humans if ai_only else None, ais=ais)
     by = "a bot or app" if automated else "its author" if who == author else printable(actor)
     return counts, f"set by {by}, and {why}"
 
@@ -276,10 +277,11 @@ def tree_links(repo: str, sha: str) -> dict | None:
 
 
 def by_level(repo: str, number: str, head: str | None, pr: dict, events: list, media_only: bool = False,
-             base_at: str | None = None, humans: list[str] | None = None) -> tuple[bool, str]:
+             base_at: str | None = None, humans: list[str] | None = None, ais: list[str] | None = None) -> tuple[bool, str]:
     """Whether a label its author, a bot or an app set counts: no control file changed, every changed
     doc at level ai (MEDIA_ONLY: and every other file a media file), judged against BASE_AT or the
-    pull request's base. HUMANS: a doc at level human (not an index) is added to it instead."""
+    pull request's base. HUMANS: a doc at level human (not an index) is added to it instead. AIS: each
+    doc at level ai is added to it."""
     sha, pr_base = (pr.get("head") or {}).get("sha"), (pr.get("base") or {}).get("sha")
     base = base_at or pr_base
     if head and sha != head:
@@ -358,6 +360,8 @@ def by_level(repo: str, number: str, head: str | None, pr: dict, events: list, m
             if old and old != path:          # a sign-off names a path: whether its reviewer saw the move is not known
                 return False, f"it moves {printable(old)}, a doc at level human, to {printable(path)}: a person merges"
             humans.append(path)
+        elif ais is not None:
+            ais.append(path)
         n += 1
     if not n:
         return False, "it changes no doc"
