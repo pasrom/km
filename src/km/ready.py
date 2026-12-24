@@ -205,18 +205,23 @@ def kept(text: str | None) -> tuple[str, str] | None:
     return parts if parts and len(parts[0]) > len(m.group(1)) else None
 
 
-def level(text: str | None, schema: dict) -> str:
-    """The approval level of a doc's text under `schema`: human for anything that cannot be read safely."""
+def safe_frontmatter(text: str | None) -> tuple[dict, str] | None:
+    """(frontmatter, body) of a doc's text read from a pull request, or None where it cannot be read
+    safely: no text, a size, nesting or alias problem, an anchor or merge key, no mapping."""
     if text is None or frontmatter_problem(text):   # size, nesting, an alias: not parsed at all
-        return "human"
+        return None
     text = text.lstrip("﻿").replace("\r\n", "\n")
     m = _FM.match(text)                             # the block split_frontmatter parses
     if not m or UNSAFE.search(m.group(2)):
-        return "human"
-    fm = split_frontmatter(text)[0]
-    if not isinstance(fm, dict):
-        return "human"
-    return approval_level(fm, approval_default_of(schema), schema)
+        return None
+    fm, _, body = split_frontmatter(text)
+    return (fm, body) if isinstance(fm, dict) else None
+
+
+def level(text: str | None, schema: dict) -> str:
+    """The approval level of a doc's text under `schema`: human for anything that cannot be read safely."""
+    got = safe_frontmatter(text)
+    return "human" if got is None else approval_level(got[0], approval_default_of(schema), schema)
 
 
 def label_events(repo: str, number: str) -> list | None:

@@ -37,9 +37,17 @@ name: signoff
 # 6. A private brain: Settings, Actions, "Run workflows from fork pull requests" on, or a fork's
 #    review starts no run at all.
 # Where the plan offers rulesets, km/signoff may be made a required check with this App as its source
-# (keep the App off the bypass list). A required km/signoff also blocks a person's merge of what the
-# bot does not sign (a control file, a doc signed by a committed `km approve`, an approval with text):
-# give the maintainers a bypass, or leave the check unrequired and rely on automerge, which checks it.
+# (keep the App off the bypass list). Where it has nothing to sign ("nothing for the bot": every
+# changed doc at level ai, or a doc at level human carrying a sign-off committed in the pull request,
+# `km approve`, which ci's sign-off check judges and automerge leaves to a person) it posts neutral,
+# which a required check counts as passing and which does not read as signed. So, as before the bot,
+# a required km/signoff does not stop a person with merge rights, or GitHub's own auto-merge where the
+# repository allows it, from merging a pull request whose sign-off its author wrote: keep "Allow
+# auto-merge" off if that matters. It fails for what stays a person's merge: a control file, a doc
+# moved into or out of the docs, a removed doc, a moved index or one beyond its list, a doc at level
+# human with neither an approval nor a committed sign-off. The maintainer merges those through the
+# ruleset's bypass, granted to the maintainers' role or team alone, or commits the sign-off with
+# `/km pr`, which turns the check neutral; or leave the check unrequired and rely on automerge.
 # Residual risk: the commit authors and committers this workflow checks are text the pusher writes, so
 # someone who can push to the head branch can pose as another account, push, and approve. The
 # ruleset option "Require approval of the most recent reviewable push" is a candidate against that,
@@ -56,7 +64,7 @@ name: signoff
 # and trusts nothing from the triggering run but the head commit it names. Three jobs: resolve finds
 # the pull request; decide installs km at the commit the default branch's ci.yml pins and holds a
 # read-only token; act runs no km, holds the App's token (Checks: write, this repository only, revoked
-# when the job ends), posts a failure on the judged head at once and a success only while the head,
+# when the job ends), posts a failure on the judged head at once and a success or neutral only while the head,
 # the base and the reviews are what decide judged, then starts the automerge workflow (KM_AUTOMERGE=1) after a success, since no
 # workflow starts on a check.
 #
@@ -257,7 +265,7 @@ jobs:
           rc=0; km signoff "$REPO" "$PR" --github-output "$GITHUB_OUTPUT" > "$RUNNER_TEMP/verdict" || rc=$?
           cat "$RUNNER_TEMP/verdict"
           { echo "#$PR"; cat "$RUNNER_TEMP/verdict"; } >> "$GITHUB_STEP_SUMMARY"
-          # 0 success, 1 failure, both posted; anything else (a km without the command) posts nothing and fails no check
+          # 0 success or neutral, 1 failure, all posted; anything else (a km without the command) posts nothing and fails no check
           [ "$rc" -le 1 ] || echo "::notice::km signoff exited $rc (does the pinned km have it?): nothing posted"
 
   act:
@@ -339,12 +347,13 @@ jobs:
           AUTOMERGE: ${{ vars.KM_AUTOMERGE }}
         run: |
           set -euo pipefail
-          case "$CONCLUSION" in success|failure) ;; *) echo "::error::unexpected conclusion"; exit 1;; esac
+          case "$CONCLUSION" in success|neutral|failure) ;; *) echo "::error::unexpected conclusion"; exit 1;; esac
           # a failure is always posted on the judged head (it replaces an older success there); a success
+          # or a neutral (nothing for the bot)
           # only while what decide judged holds: the pull request open at that head, into the default
           # branch, and every review's id, state and text length, by id (km signoff's seen(): keep the
           # two in step)
-          if [ "$CONCLUSION" = success ]; then
+          if [ "$CONCLUSION" != failure ]; then
             head="$(gh api "repos/$REPO/pulls/$PR" --jq 'select(.state == "open") | "\(.head.sha) \(.base.ref)"')" \
               || { echo "::notice::could not read #$PR again: nothing posted"; exit 0; }
             if [ "$head" != "$HEAD $DEFAULT" ] || [ "$BASE_REF" != "$DEFAULT" ]; then

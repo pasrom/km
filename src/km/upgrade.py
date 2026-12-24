@@ -113,7 +113,7 @@ SHIPPED = {
     "team/review-request-guide.yml": {"e2a600682b732ddc", "1a0d3ea14f80d3e7", "bf78ce9ff5ddd127", "ef4d8ea39fff6662"},
     "team/main-guard.yml": {"c2896be807a78e55", "80921af35464658e", "75dee4df6004f801", "3b2cb3023b0b3131"},
     "team/automerge.yml": {"ecae0d6c1aa0ed2a", "5803e8303b7cf540", "5ad6d46ffa325bc7", "7af086f2b99c3493", "dde68b9c6272983a", "de0b3cc467824c05", "9ee47ce4374f2938", "c61b4233e5119f6d", "9c4ff32ba808ba4c", "ad944c61e26500de", "11e6297665ba2c16"},
-    "team/signoff.yml": {"83224c8c9c59a912"},
+    "team/signoff.yml": {"83224c8c9c59a912", "adf8351617ee235f"},
     "team/signoff-review.yml": {"c30cc43f8fcabb6c"},
 }
 # approve-fork-ci versions that approved data endings only: the later ones approve any file but control
