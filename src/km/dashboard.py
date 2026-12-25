@@ -1112,9 +1112,10 @@ def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
         return None
     if f["author"] == v:
         m = author_matches(f, now)
-        if maintainer and m and m[0]["id"] in ("W2", "W3"):     # the maintainer's own PR: the merge or approval is theirs
+        # the maintainer's own PR: the merge, the approval or the start of the check is theirs, not another maintainer's
+        if maintainer and m and (m[0]["id"] in ("W2", "W3") or m[0]["kind"] == "ask_maintainer"):
             own = {x["id"]: x for x in merge_matches(f)}
-            m[0] = (own.get("M2") if m[0]["id"] == "W3" else own.get("M1") or own.get("M3")) or m[0]   # else: not on the default branch
+            m[0] = (own.get("M1") or own.get("M3") if m[0]["id"] == "W2" else own.get("M2")) or m[0]   # else: not on the default branch
     else:
         m = other_matches(f, v, maintainer, now)
     if not m:
@@ -1704,7 +1705,7 @@ Your turn (others): R1 your review is requested  R2 your review comments got a r
   merge: open change requests, unsigned human pages and a push after the label that moved the
   'Last reviewed:' line along are checked neither here nor by `km ready`, which accepts another
   person's label as it stands; a push that left the line behind drops M1)  M2 the check waits for approval, or no check result where a
-  control file changed (also on the maintainer's own pull request, in place of W3; W2 gives M1 or M3)  M3 as M1, but the label was set by
+  control file changed (also on the maintainer's own pull request, in place of W3 or A9; W2 gives M1 or M3)  M3 as M1, but the label was set by
   the author, a bot or an app, or who set it could not be read: `km ready` decides, which reads the levels this page does not
 Waiting on others: W1 a review is requested (overdue after 5 days; counted from the later of the
   request and the last push)  W2 labelled ready, waits for the merge (on another base: no

@@ -405,6 +405,14 @@ own126 = mutate(126, lambda p, s, n: (p["author"].update(login="dave"), p["timel
 check(rid("DAV", 126, own126) == "M3", "the maintainer's own label on their own pull request: km ready decides")
 own119 = mutate(112, lambda p, s, n: p["author"].update(login="dave"))
 check(rid("DAV", 112, own119) == "M2", "the maintainer's own pull request waiting for approval: theirs to approve")
+ctl = mutate(119, lambda p, s, n: p["author"].update(login="dave"))
+r = row("DAV", 119, ctl)
+check((r["id"], r["kind"]) == ("M2", "start_ci") and "maintainer must" not in r["todo"] and "Ask a maintainer" not in r["todo"]
+      and (rid("ALI", 119), row("ALI", 119)["kind"]) == ("A9", "ask_maintainer"),
+      f"the maintainer's own pull request that changes a control file: theirs to start, not to ask a maintainer ({r['id']} {r['kind']})")
+r = row("DAV", 119, mutate(119, lambda p, s, n: (p["author"].update(login="dave"), p.update(body=""))))
+check(r["id"] == "A5" and "No check result for your last push" in r["also"],
+      f"... while a rule before A9 still leads the maintainer's own row, with A9 as a chip ({r['id']}, {r['also']})")
 def wf(p, s, n):
     s["files"][n].append({"filename": ".github/workflows/y.yml", "previous_filename": None, "status": "modified", "sha": "e" * 40})
 theirs, mine = mutate(112, wf), mutate(112, lambda p, s, n: (wf(p, s, n), p["author"].update(login="dave")))

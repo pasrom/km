@@ -4,7 +4,7 @@
   "BOB": "f451a0fbbf787885b391fd612e76d1242ac8ea83e3ac02aa8fd6a2840a6ef659",
   "CAR": "95f8262aedc12828d545ded94065fdd0b71d4c1d6b88fd8a99c6dc727089ea3f",
   "DAV": "1883be65a82948cddddfdd059da7598fcb024b496f598a96cc3dd25c39b6f27b",
-  "alice (no map)": "5c44ba2362a27de568fff7fac7656daad41c4ce5afd3aa40b00f4464a9e3e672",
+  "alice (no map)": "7923b1c0154dde420322405976f6a1b12c4e4161fed91342e4e65fe9604a432a",
   "index.html": "9aa94b451da70af39f9073a528a9fee7e843341773d7bcac605a8c9166661e68"
  },
  "pages": {
@@ -1100,6 +1100,23 @@
      "age_days": 12,
      "also": [],
      "author": "@alice",
+     "detail": "It changes control files: .github/workflows/x.yml. They can change what the check or an AI agent does.",
+     "group": "turn",
+     "id": "M2",
+     "line": "No check result for this pull request",
+     "link": "https://github.com/o/brain/pull/119",
+     "notes": [],
+     "number": 119,
+     "origin": "km",
+     "tickets": [],
+     "title": "Workflow change",
+     "todo": "Review all changed files. If anything is unclear, stop and ask another maintainer. If not, start the check: close and reopen the pull request. That may run code from this pull request.",
+     "yours": true
+    },
+    {
+     "age_days": 12,
+     "also": [],
+     "author": "@alice",
      "detail": "The author, a bot or an app set the label, or km could not see who set it.",
      "group": "turn",
      "id": "M3",
@@ -1316,23 +1333,6 @@
      "tickets": [],
      "title": "Green from another workflow",
      "todo": "Push again to start the check. Closing and reopening the pull request also starts it.",
-     "yours": true
-    },
-    {
-     "age_days": 12,
-     "also": [],
-     "author": "@alice",
-     "detail": "It changes control files: .github/workflows/x.yml. That may be why no check ran.",
-     "group": "turn",
-     "id": "A9",
-     "line": "No check result for your last push",
-     "link": "https://github.com/o/brain/pull/119/checks",
-     "notes": [],
-     "number": 119,
-     "origin": "km",
-     "tickets": [],
-     "title": "Workflow change",
-     "todo": "Ask a maintainer to start the check.",
      "yours": true
     },
     {
