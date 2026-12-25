@@ -55,6 +55,16 @@ error past the snapshot's check is a bug in km and shows Python's traceback.
 `--json` prints the rows instead. `--snapshot FILE` renders from a saved snapshot (`--save FILE`
 writes one) without any request.
 
+`--json`: besides the keys km's page reads, each row km builds (origin "km") carries `kind`, the step it
+asks for as a stable code (KINDS; a rule with variants that ask for different steps carries one kind per
+variant, KIND_OF; the prefixes `wait_` and `page_` are stable families a reader may group by), `action`,
+the label of the row's one button by where `link` goes (at most four words, null without a link), and
+`check_failed`, whether a failed ci check was read on the head, whichever rule leads the row (false does
+not mean passed: the check may be running, waiting, cancelled or without a result; null where the check
+was not read, and on a page row). A draft carries `check_failed` and no kind. Rows from other tools
+carry none of these. The JSON has no version number: a reader detects a key by its presence and takes
+an unknown kind as a generic step.
+
 Rows from other tools (km.dashboard_rows): the `*.json` files in km-dashboard-rows/ in the git directory
 (on a live run) and each `--rows FILE`, kept in the snapshot; none where the CI environment variable is
 set (a note says so). km reads them and runs nothing; each source
@@ -808,17 +818,17 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
     if f["conflict"] is True and not f["conflict_index_only"]:
         n = len(f["conflict_pages"])
         m.append(sig("A1", f"Conflict with the default branch in {plural(n, 'page')}" if n else "Conflict with the default branch",
-                     "Someone changed the same page. Ask Claude `/km sync`, accept the rebase and check the pages it names.", url))
+                     "Someone changed the same page. Ask Claude `/km sync`, accept the rebase and check the pages it names.", url, "sync"))
     if f["ci"] == "fail":
         m.append(sig("A2", "The check failed",
                      "Open the failed check, then ask Claude `/km validate` on this branch and fix what it lists.",
-                     f["failed_check_url"] or url + "/checks"))
+                     f["failed_check_url"] or url + "/checks", "fix_ci"))
     if f["changes_requested"] or f["threads_open"]:
         n = len(f["threads_open"])
         line = f"{plural(n, 'review comment')} {'is' if n == 1 else 'are'} open" if n else \
             f"{', '.join(f['changes_requested'])} requested changes"
         m.append(sig("A3", line, "Ask Claude: work the review comments of this PR (`/km pr`). It answers and resolves each one.",
-                     f["threads_open"][0]["url"] if f["threads_open"] else url))
+                     f["threads_open"][0]["url"] if f["threads_open"] else url, "answer"))
     # A7 before A4: an approval names the next step (`/km pr`, or ask again); a comment only asks to read
     if f["human_open"] and f["human_open"] != [NOT_CHECKED] and (f["approved_by_reviewer"] or f["approved_stale"] or f["approved_not_counted"]):
         if a := a7(f, url):
@@ -827,13 +837,13 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
         names = ", ".join(f["answered"])
         m.append(sig("A4", f"{names} answered your review request since your last push",
                      "Read it. If it asks for a change, make it and push; if not, answer.",
-                     next((x["url"] for x in reversed(f["new_from_others"]) if x["who"] in f["answered"]), None) or url))
+                     next((x["url"] for x in reversed(f["new_from_others"]) if x["who"] in f["answered"]), None) or url, "answer"))
     elif f["new_from_others"]:
         whos = sorted({x["who"] for x in f["new_from_others"]})
         m.append(sig("A4", f"New comment from {', '.join(whos)} since your last push",
-                     "Read it. If it asks for a change, make it and push; if not, answer.", f["new_from_others"][-1]["url"] or url))
+                     "Read it. If it asks for a change, make it and push; if not, answer.", f["new_from_others"][-1]["url"] or url, "answer"))
     if not f["prepared"]:
-        m.append(sig("A5", "Not prepared for the merge", "Ask Claude `/km pr` on this branch: review, sign-off where an AI may, label.", url))
+        m.append(sig("A5", "Not prepared for the merge", "Ask Claude `/km pr` on this branch: review, sign-off where an AI may, label.", url, "prepare_pr"))
     if f["human_open"] and not f["asked"] and READY not in f["labels"]:
         if f["human_open"] == [NOT_CHECKED]:
             line = "Pages may need a person's sign-off (files not checked) and nobody was asked"
@@ -842,31 +852,32 @@ def author_matches(f: dict, now: dt.datetime) -> list[dict]:
             line = f"{plural(n, 'page')} {'needs' if n == 1 else 'need'} a person's sign-off and nobody was asked"
         owners = [o for o in f["owners"] if o != f["author"]]
         m.append(sig("A6", line, "Request a review from a colleague who knows the subject"
-                     + (f" (the page's owner: {', '.join(owners)})." if owners else " (the page's owner first)."), url))
+                     + (f" (the page's owner: {', '.join(owners)})." if owners else " (the page's owner first)."), url, "ask_review"))
     if pending := [r for r in f["requested"] if r not in f["answered"]]:
         w = [(r, waited(f, r, now)) for r in pending]
         d = max((x for _, x in w if x is not None), default=None)
         late = d is not None and d > NUDGE_DAYS
         names = ", ".join(r for r, _ in w)
         m.append(sig("W1", f"Waits for {names}" + (f" since {plural(d, 'day')}" if d is not None else "") + (" (overdue)" if late else ""),
-                     f"Remind {names}." if late else "", url))
+                     f"Remind {names}." if late else "", url, "remind" if late else "wait_review"))
     if f["conflict_index_only"]:
         m.append(sig("A8", "Update your branch (only the generated index conflicts)",
-                     "Ask Claude `/km sync` and accept the rebase; for the index take the default branch's file, then `km gen-index`.", url))
+                     "Ask Claude `/km sync` and accept the rebase; for the index take the default branch's file, then `km gen-index`.", url, "sync"))
     if f["ci"] == "none" and f["conflict"] is False:
-        line = "No check result for your last push"
+        line, kind = "No check result for your last push", "rerun_ci"
         if f["ci_none_reason"] == "control-file":
+            kind = "ask_maintainer"
             todo = f"A maintainer must start the check: this PR changes {f['controls'][0]}."
         elif f["ci_none_reason"] == "cancelled":
             line, todo = "The check was cancelled: no result for your last push", "Re-run the check, or push again."
         else:
             todo = "Push again, or close and reopen the PR, to start the check."
-        m.append(sig("A9", line, todo, url + "/checks"))
+        m.append(sig("A9", line, todo, url + "/checks", kind))
     if READY in f["labels"] and f["ci"] == "pass" and f["conflict"] is False and f["prepared"]:
         m.append(sig("W2", "Ready: waits for the maintainer's merge" if f["ready_counts"] else
-                     "Labelled ready: waits for the maintainer, `km ready` decides", "", url))
+                     "Labelled ready: waits for the maintainer, `km ready` decides", "", url, "wait_maintainer"))
     if f["ci"] == "waiting":
-        m.append(sig("W3", "The check waits for a maintainer's approval", "", url))
+        m.append(sig("W3", "The check waits for a maintainer's approval", "", url, "wait_maintainer"))
     return m
 
 
@@ -903,7 +914,7 @@ def a7(f: dict, url: str) -> dict | None:
                          for by in dict.fromkeys(covered.values()))
         return sig("A7", f"{said}; the sign-off is not in the page yet{extra}",
                    f"Ask Claude: `/km pr {n}` (records the sign-off after checking the approval covers the current text). "
-                   f"It runs {runs}.", url)
+                   f"It runs {runs}.", url, "prepare_pr")
     if ask:
         todo_ask = [x for x in ask if x not in f["asked_again"]]      # the author asked the others again already
         if not todo_ask:
@@ -921,7 +932,7 @@ def a7(f: dict, url: str) -> dict | None:
         else:
             todo = (f"Ask {', '.join(changed)} to approve again (the page changed after the approval); "
                     f"for {', '.join(unsure)}, ask Claude: `/km pr {n}` checks whether it changed.")
-        return sig("A7", line, todo, url)
+        return sig("A7", line, todo, url, "ask_review" if changed else "prepare_pr")
     if fresh or stale:      # on no page in review the approver owns, or no people map gives initials
         said = "; ".join(f"{', '.join(xs)} approved {what}" for xs, what in ((fresh, "the current head"), (stale, "an older commit")) if xs)
         logins = [x.startswith("@") for x in fresh + stale]
@@ -929,9 +940,9 @@ def a7(f: dict, url: str) -> dict | None:
             "no page in review here is theirs, or no people map gives the initials"
         todo = (f"Ask Claude: `/km pr {n}`: it checks which page in review the approval may sign off, if any, and records only that." if fresh else
                 f"Ask Claude: `/km pr {n}`: it checks whether the approval still covers a page; if not, ask {', '.join(stale)} to approve again.")
-        return sig("A7", f"{said}; {why}{extra}", todo, url)
+        return sig("A7", f"{said}; {why}{extra}", todo, url, "prepare_pr")
     return sig("A7", f"{', '.join(other)} approved, not in the people map: no sign-off",
-               "Ask a colleague in the people map to review; an approval from a login outside it is not recorded.", url)
+               "Ask a colleague in the people map to review; an approval from a login outside it is not recorded.", url, "ask_review")
 
 
 def other_matches(f: dict, v: str, maintainer: bool, now: dt.datetime) -> list[dict]:
@@ -940,21 +951,21 @@ def other_matches(f: dict, v: str, maintainer: bool, now: dt.datetime) -> list[d
     if v in f["requested"] and v not in f["answered"]:
         d = waited(f, v, now)
         m.append(sig("R1", f"{f['author']} asks for your review" + (f" ({plural(d, 'day')})" if d is not None else ""),
-                     "Read the changed pages. Right: approve on GitHub. Not right: comment on the line.", url + "/files"))
+                     "Read the changed pages. Right: approve on GitHub. Not right: comment on the line.", url + "/files", "review_pr"))
     answered = [x for x in f["threads"] if not x["resolved"] and x["first"] == v and x["last"] != v]
     if answered:
         n = len(answered)
-        m.append(sig("R2", f"{n} of your review comments got an answer", "Check each answer; resolve the thread or reply.", answered[0]["url"]))
+        m.append(sig("R2", f"{n} of your review comments got an answer", "Check each answer; resolve the thread or reply.", answered[0]["url"], "answer"))
     if maintainer:
         m += merge_matches(f)
     engaged = v in f["asked"] or v in f["commenters"] or any(x["first"] == v for x in f["threads"])
     if v in f["owners"] and not engaged:
-        m.append(sig("R3", "A PR changes a page you own", "Have a look; say so in the PR if something is wrong.", url + "/files"))
+        m.append(sig("R3", "A PR changes a page you own", "Have a look; say so in the PR if something is wrong.", url + "/files", "owner_look"))
     if v in f["answered"]:
-        m.append(sig("W5", f"You answered; waits for {f['author']}", "", url))
+        m.append(sig("W5", f"You answered; waits for {f['author']}", "", url, "wait_author"))
     waiting = [x for x in f["threads"] if not x["resolved"] and x["first"] == v and x["last"] == v]
     if waiting and not answered:
-        m.append(sig("W4", f"You commented; waits for {f['author']}", "", url))
+        m.append(sig("W4", f"You commented; waits for {f['author']}", "", url, "wait_author"))
     return m
 
 
@@ -978,19 +989,61 @@ def merge_matches(f: dict) -> list[dict]:
     m, url = [], f["url"]
     if f["ci"] == "waiting" or (f["ci"] == "none" and f["ci_none_reason"] == "control-file"):
         m.append(sig("M2", "The check waits for your approval",
-                     f"Look at {f['controls'][0] if f['controls'] else 'the changed files'}, then Approve and run.", f["run_url"] or url))
+                     f"Look at {f['controls'][0] if f['controls'] else 'the changed files'}, then Approve and run.", f["run_url"] or url,
+                     "approve_ci" if f["ci"] == "waiting" else "start_ci"))
     if ready_to_merge(f):
         m.append(sig("M1", "Ready to merge", "Merge (rebase) after a last look: open change requests, unsigned human pages "
                      "and a push after the label that moved the `Last reviewed:` line along are checked neither here "
-                     "nor by `km ready` (a push that left the line behind drops this row).", url))
+                     "nor by `km ready` (a push that left the line behind drops this row).", url, "merge"))
     elif mergeable(f):
         m.append(sig("M3", "Labelled ready by its author, a bot or an app",
-                     f"Run `km ready {f['repo']} {f['number']}`; merge (rebase) only if it says the label counts.", url))
+                     f"Run `km ready {f['repo']} {f['number']}`; merge (rebase) only if it says the label counts.", url, "check_ready"))
     return m
 
 
-def sig(sid: str, line: str, todo: str, link: str) -> dict:
-    return {"id": sid, "line": line, "todo": todo, "link": link}
+# kind: the step a row asks for, a stable code for other renderers (km's own page does not show it).
+# Per rule id the kinds it may carry; where one rule has variants with different steps, the variant
+# picks its kind beside the sig() call. A rule id or a kind outside this table raises: no row leaves
+# without one.
+KIND_OF = {
+    "A1": {"sync"}, "A2": {"fix_ci"}, "A3": {"answer"}, "A4": {"answer"}, "A5": {"prepare_pr"},
+    "A6": {"ask_review"}, "A7": {"prepare_pr", "ask_review"}, "A8": {"sync"}, "A9": {"rerun_ci", "ask_maintainer"},
+    "R1": {"review_pr"}, "R2": {"answer"}, "R3": {"owner_look"},
+    "M1": {"merge"}, "M2": {"approve_ci", "start_ci"}, "M3": {"check_ready"},
+    "W1": {"wait_review", "remind"}, "W2": {"wait_maintainer"}, "W3": {"wait_maintainer"}, "W4": {"wait_author"}, "W5": {"wait_author"},
+    "D1": {"page_overdue"}, "D2": {"page_due"}, "D3": {"page_signoff", "page_ask_review"}, "D4": {"page_update"}, "D5": {"page_draft"},
+}
+KINDS = sorted(set().union(*KIND_OF.values()))
+
+
+def kind_of(sid: str, kind: str) -> str:
+    """KIND, once KIND_OF allows it for the rule SID; else a bug in km, raised."""
+    if kind not in KIND_OF[sid]:
+        raise ValueError(f"rule {sid} has no kind {kind}")
+    return kind
+
+
+def sig(sid: str, line: str, todo: str, link: str, kind: str) -> dict:
+    return {"id": sid, "line": line, "todo": todo, "link": link, "kind": kind_of(sid, kind)}
+
+
+def action_for(link: str | None) -> str | None:
+    """The label of a row's one button, by where its link goes; None without a link."""
+    if not link:
+        return None
+    path, _, fragment = link[len("https://github.com/"):].partition("#")
+    rest = path.partition("?")[0].split("/")[2:]      # after owner/name
+    if rest[:2] == ["actions", "runs"]:
+        return "Open the check run"
+    if rest[:1] == ["blob"]:
+        return "Open the page"
+    if rest[:1] == ["pull"] and len(rest) >= 2:
+        if rest[2:3] == ["files"]:
+            return "Look at the changes"
+        if rest[2:3] == ["checks"]:
+            return "Open the checks"
+        return "Open the comment" if fragment and len(rest) == 2 else "Open the pull request"
+    return "Open on GitHub"
 
 
 def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
@@ -1021,9 +1074,11 @@ def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
         notes.append("conflict kind not checked")
     if READY in f["labels"] and not f["ready_counts"]:
         notes.append("km:ready not set by another person: `km ready` decides")
+    link = first["link"]
     return {"origin": "km", "group": group, "id": first["id"], "number": f["number"], "title": f["title"], "author": f["author"],
-            "yours": f["author"] == v, "line": first["line"], "todo": first["todo"], "link": first["link"],
-            "age_days": days(now, f["created"]), "also": [x["line"] for x in m[1:4]], "notes": notes}
+            "yours": f["author"] == v, "line": first["line"], "todo": first["todo"], "link": link,
+            "age_days": days(now, f["created"]), "also": [x["line"] for x in m[1:4]], "notes": notes,
+            "kind": first["kind"], "action": action_for(link), "check_failed": None if f["ci"] == NOT_CHECKED else f["ci"] == "fail"}
 
 
 def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str, mentions: dict | None = None) -> list[dict]:
@@ -1036,25 +1091,26 @@ def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str,
             continue
         due = dt.date.fromisoformat(p["review_by"]) if p.get("review_by") else None
         link = f"https://github.com/{repo}/blob/{urllib.parse.quote(branch)}/{urllib.parse.quote(p['path'])}"
-        base = {"origin": "km", "group": "pages", "path": p["path"], "title": p.get("title", ""), "link": link, "ticket": p.get("ticket") or ""}
+        base = {"origin": "km", "group": "pages", "path": p["path"], "title": p.get("title", ""), "link": link, "ticket": p.get("ticket") or "",
+                "action": action_for(link), "check_failed": None}
         if p.get("status") == SERVED_STATUS and due and due < today:
-            rows.append({**base, "id": "D1", "line": f"Review overdue since {due.isoformat()}",
+            rows.append({**base, "id": "D1", "kind": kind_of("D1", "page_overdue"), "line": f"Review overdue since {due.isoformat()}",
                          "todo": "Read the page. Still true: ask Claude to re-review and sign it off. Not true: update it in a PR.",
                          "sort": (0, due.isoformat(), p["path"])})
         elif p.get("status") == SERVED_STATUS and due and (due - today).days <= DUE_SOON_DAYS:
-            rows.append({**base, "id": "D2", "line": f"Review due on {due.isoformat()}", "todo": "",
+            rows.append({**base, "id": "D2", "kind": kind_of("D2", "page_due"), "line": f"Review due on {due.isoformat()}", "todo": "",
                          "sort": (2, due.isoformat(), p["path"])})
         elif p.get("status") == "review":
             ai = p.get("signoff") == "ai"
-            rows.append({**base, "id": "D3", "line": f"Waits for sign-off (level {p.get('signoff')})",
+            rows.append({**base, "id": "D3", "kind": kind_of("D3", "page_signoff" if ai else "page_ask_review"), "line": f"Waits for sign-off (level {p.get('signoff')})",
                          "todo": f"Ask Claude `/km review {p['path']}`." if ai else "Ask a colleague to review it.",
                          "sort": (1, "", p["path"])})
         elif p.get("status") == "draft":
-            rows.append({**base, "id": "D5", "line": "Still a draft", "todo": "Finish it and set it to review in a PR, or retire it.",
+            rows.append({**base, "id": "D5", "kind": kind_of("D5", "page_draft"), "line": "Still a draft", "todo": "Finish it and set it to review in a PR, or retire it.",
                          "sort": (3, "", p["path"])})
         gone = [(n, st) for n in p.get("open_mentions") or [] if (st := (mentions or {}).get(str(n))) in ("MERGED", "CLOSED")]
         if gone:
-            rows.append({**base, "id": "D4", "line": "Calls " + ", ".join(f"#{n}" for n, _ in gone) + " open, but "
+            rows.append({**base, "id": "D4", "kind": kind_of("D4", "page_update"), "line": "Calls " + ", ".join(f"#{n}" for n, _ in gone) + " open, but "
                          + ", ".join(f"#{n} was {st.lower()}" for n, st in gone),
                          "todo": "Update the page in a PR: say what became of the pull request.", "sort": (1, "", p["path"], "D4")})
     rows.sort(key=lambda r: r.pop("sort"))
@@ -1203,7 +1259,7 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
         if f["draft"] and f["author"] == me:
             chips = (["conflict"] if f["conflict"] else []) + (["check failed"] if f["ci"] == "fail" else [])
             drafts.append({"origin": "km", "number": f["number"], "title": f["title"], "link": f["url"],
-                           "age_days": days(now, f["created"]), "also": chips})
+                           "age_days": days(now, f["created"]), "also": chips, "check_failed": None if f["ci"] == NOT_CHECKED else f["ci"] == "fail"})
     pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"],
                       snap.get("mentions")) if own_pages else []
     for r in pages:

@@ -1220,6 +1220,117 @@ at_page = copy.deepcopy(SNAP)
 at_page["pages"][0]["owners"] = ["@zed"]
 check(not any(r["path"] == "plant/overdue.md" for r in d.build(at_page, "@zed", PEOPLE, [])["pages"]), "a page owned by @zed is no one's page")
 
+# --- machine fields: kind, action, check_failed --------------------------------------------------
+import re  # noqa: E402
+
+SOURCE = Path(d.__file__).read_text(encoding="utf-8")
+emitted = set(re.findall(r'\bsig\("([A-Z]\d+)"', SOURCE)) | set(re.findall(r'"id": "([A-Z]\d+)"', SOURCE))
+check(emitted == set(d.KIND_OF), f"every rule id km can emit has its kinds in KIND_OF, and only those ({sorted(emitted ^ set(d.KIND_OF))})")
+for bad, err in ((("Z9", "l", "t", "https://github.com/o/brain/pull/1", "sync"), KeyError),
+                 (("A1", "l", "t", "https://github.com/o/brain/pull/1", "merge"), ValueError)):
+    try:
+        d.sig(*bad)
+        raised = None
+    except Exception as e:     # noqa: BLE001
+        raised = type(e)
+    check(raised is err, f"a row with {'an unknown rule id' if err is KeyError else 'a kind its rule does not allow'} raises ({raised})")
+
+
+def km_rows(p: dict) -> list[dict]:
+    return [r for g in ("turn", "wait", "pages") for r in p[g]]
+
+
+def kinds_seen(*snaps) -> set:
+    return {(r["id"], r["kind"]) for s in snaps for v in sorted(set(PEOPLE.values())) for r in km_rows(page(v, s))}
+
+
+seen = kinds_seen(SNAP, ment)
+check({k for _, k in seen} == set(d.KINDS) and {i for i, _ in seen} == set(d.KIND_OF),
+      f"the fixture emits every rule id and every kind ({sorted(set(d.KINDS) - {k for _, k in seen})})")
+for v in sorted(set(PEOPLE.values())):
+    for r in km_rows(page(v, ment)):
+        ok = (r["kind"] in d.KIND_OF[r["id"]] and isinstance(r["action"], str) and 1 <= len(r["action"].split()) <= 4
+              and r["action"] == d.action_for(r["link"]) and (r["check_failed"] is None if r["id"].startswith("D") else r["check_failed"] in (True, False, None)))
+        check(ok, f"{v} {r['id']} {r.get('number') or r['path']}: kind {r['kind']}, action {r['action']!r}, check_failed {r['check_failed']}")
+README = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+check(all(f"`{k}`" in README for k in d.KINDS), f"the README names every kind ({[k for k in d.KINDS if f'`{k}`' not in README]})")
+check(all("kind" not in x and "action" not in x and x["check_failed"] is False for x in page("BOB")["drafts"]),
+      "a draft carries check_failed only: it has no rule id, so no kind")
+
+# variants of one rule: the variant picks the kind, the link picks the label
+for viewer, a, b, sid, ka, kb in (("ALI", 108, 117, "W1", "wait_review", "remind"), ("ALI", 110, 119, "A9", "rerun_ci", "ask_maintainer"),
+                                  ("ALI", 107, 129, "A7", "prepare_pr", "ask_review")):
+    ra, rb = row(viewer, a), row(viewer, b)
+    check((ra["id"], ra["kind"]) == (sid, ka) and (rb["id"], rb["kind"]) == (sid, kb), f"{sid}: #{a} is {ka}, #{b} is {kb} ({ra['kind']}, {rb['kind']})")
+for n in (127, 128):
+    check((rid("ALI", n), row("ALI", n)["kind"]) == ("A7", "ask_review"), f"A7 #{n}: an approver not in the people map is ask_review ({row('ALI', n)['kind']})")
+r = row("ALI", 132, mutate(132, lambda p, s, n: s.pop("review_pages")))
+check(r["id"] == "A7" and "not compared here" in r["line"] and r["kind"] == "prepare_pr",
+      f"A7: an older approval this page could not compare is prepare_pr (/km pr compares it) ({r['kind']})")
+for n in (107, 129):
+    r = row("ALI", n, mutate(n, lambda p, s, n: s["docs"][n][0].update(owners=["ALI"])))
+    check(r["id"] == "A7" and "no page in review here is theirs" in r["line"] and r["kind"] == "prepare_pr",
+          f"A7 #{n}: an approval on no page in review the approver owns is prepare_pr ({r['kind']})")
+r = row("ALI", 110, mutate(110, lambda p, s, n: s["runs"].update({n: [{"name": "ci", "status": "completed", "conclusion": "cancelled",
+                                                                      "url": "https://github.com/o/brain/actions/runs/110"}]})))
+check(r["id"] == "A9" and r["line"].startswith("The check was cancelled") and r["kind"] == "rerun_ci", f"A9: a cancelled check is rerun_ci ({r['kind']})")
+bob_pages = {r["path"]: r for r in page("BOB")["pages"]}
+check(bob_pages["plant/in-review-ai.md"]["kind"] == "page_signoff" and bob_pages["plant/in-review-human.md"]["kind"] == "page_ask_review",
+      "D3: level ai is page_signoff, level human page_ask_review")
+m112, m119 = row("DAV", 112), row("DAV", 119)
+check(m112["kind"] == "approve_ci" and m119["kind"] == "start_ci" and m112["action"] == "Open the check run" and m119["action"] == "Open the pull request",
+      f"M2: a waiting run is approve_ci, a control file with no run start_ci; the label follows the link ({m112['kind']} {m112['action']}, {m119['kind']} {m119['action']})")
+check(row("ALI", 102)["action"] == "Open the check run" and row("BOB", 108)["action"] == "Look at the changes"
+      and row("ALI", 103)["action"] == "Open the comment" and row("ALI", 110)["action"] == "Open the checks", "the label follows where the link goes")
+check(d.action_for("https://github.com/o/brain/blob/main/actions/pull/files.md") == "Open the page"
+      and d.action_for("https://github.com/o/brain/pull/7/files?w=1#diff") == "Look at the changes"
+      and d.action_for("https://github.com/o/brain/issues/7") == "Open on GitHub" and d.action_for(None) is None
+      and d.action_for("https://github.com/o/brain/actions") == "Open on GitHub",
+      "the label reads the path's segments after owner/name, not substrings")
+
+# check_failed: from the check's state, whichever rule leads the row
+fail101 = mutate(101, ci("FAILURE"))
+r = row("ALI", 101, fail101)
+check(r["id"] == "A1" and "The check failed" in r["also"] and r["check_failed"] is True,
+      f"A1 leads, A2 only a chip: check_failed still true ({r['id']}, {r['check_failed']})")
+check(row("ALI", 102)["check_failed"] is True and row("ALI", 101)["check_failed"] is False, "A2 is check_failed, A1 without a failure is not")
+both = mutate(102, lambda p, s, n: p.update(mergeable="CONFLICTING"))
+both["overlap"]["102"] = ["plant/x.md"]
+r = row("ALI", 102, both)
+check(r["id"] == "A1" and r["check_failed"] is True and row("ALI", 102)["check_failed"] is True, f"A1 and A2 on one pull request: check_failed ({r['id']})")
+fail114 = mutate(114, ci("FAILURE"))
+check(row("BOB", 114, fail114)["check_failed"] is True and row("ALI", 114, fail114)["check_failed"] is True,
+      "a reviewer's and an owner's row of a failed pull request carry it too")
+check(row("ALI", 121)["check_failed"] is None and "check not checked" in row("ALI", 121)["notes"],
+      "a check that was not read gives check_failed null, not false")
+draft_fail = mutate(113, ci("FAILURE"))
+check(page("BOB", draft_fail)["drafts"][0]["check_failed"] is True, "a draft with a failed check carries it")
+
+# rows from other tools: none of the new keys, even when the file sends them or uses a km rule id
+sent = variant(rows=[{**GOOD["rows"][1], "id": "A2", "kind": "fix_ci", "action": "Do it", "check_failed": True}])
+got = src("BOB", sent)[0]
+check(got["state"] == "ok" and len(got["rows"]) == 1 and not {"kind", "action", "check_failed"} & got["rows"][0].keys()
+      and got["rows"][0]["origin"] == "source:tracker" and got["rows"][0]["id"] == "A2",
+      f"a rows file's kind, action and check_failed are dropped, and its id A2 is no km rule ({sorted(got['rows'][0])})")
+check(all(not {"kind", "action", "check_failed"} & r.keys() for v in sorted(set(PEOPLE.values())) for x in src(v, GOOD) for r in x["rows"]),
+      "no row from another tool carries a machine field")
+
+# the command's JSON: the same shape as before, the new keys on every km row
+code, out, _ = cli(SNAP)
+one = json.loads(out)
+check(code == 0 and isinstance(one, dict) and set(one) == {"viewer", "own_pages", "repo", "now", "requests", "notes", "turn", "wait", "pages", "drafts", "sources"},
+      f"--json prints one page with the keys it had ({sorted(one)})")
+check(all({"kind", "action", "check_failed"} <= r.keys() for g in ("turn", "wait") for r in one[g]), "--json: every pull request row has kind, action, check_failed")
+check(cli(SNAP)[1] == out, "--json: the same snapshot gives the same text")
+d_map, d.people_map = d.people_map, lambda: PEOPLE
+try:
+    code, out_all, _ = cli(SNAP, ("--all",))
+finally:
+    d.people_map = d_map
+every = json.loads(out_all)
+check(code == 0 and isinstance(every, list) and [x["viewer"] for x in every] == sorted(set(PEOPLE.values()))
+      and all(set(x) == set(one) for x in every), "--json --all prints a list of such pages, one per person")
+
 # --- golden: the rows and the pages as recorded (tests/fixtures/dashboard/golden.json) -------------
 # Every key a row had when the golden was written, with its value, and the HTML byte for byte (by its
 # sha256): a change to either is a finding, not something to re-record. Keys added later and listed in
@@ -1228,7 +1339,7 @@ check(not any(r["path"] == "plant/overdue.md" for r in d.build(at_page, "@zed", 
 import hashlib  # noqa: E402
 
 GOLDEN = Path(__file__).parent / "fixtures" / "dashboard" / "golden.json"
-ADDED: set[str] = set()
+ADDED = {"kind", "action", "check_failed"}     # the machine fields, see "--json" in km.dashboard
 
 
 def golden_now() -> dict:
