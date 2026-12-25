@@ -116,8 +116,8 @@ rm "$T/fake/nouser"
 rm "$T/fake/down" "$T/fake/calls"
 out=$(cd "$T/brain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/out3" 2>&1); code=$?
 [ "$code" = 0 ] && [ -f "$T/out3/ALI.html" ] && ok "every other read failing: the page is still written" || { echo "$out"; no "partial read ($code)"; }
-grep -q "#110" "$T/out3/ALI.html" && grep -q "files not checked" "$T/out3/ALI.html" && grep -q "check not checked" "$T/out3/ALI.html" \
-  && ok "the row stays, marked not checked" || no "not-checked row"
+grep -q "#110" "$T/out3/ALI.html" && grep -q "changed files not read" "$T/out3/ALI.html" && grep -q "check result not read" "$T/out3/ALI.html" \
+  && ok "the row stays, marked not read" || no "not-read row"
 n=$(grep -c . "$T/fake/calls")
 grep -q "$n requests" "$T/out3/ALI.html" && ok "the footer counts every request ($n)" || no "request count ($n calls)"
 ! grep -qiE -- "--paginate|--method|-X |mutation" "$T/fake/calls" && ok "only reads, no --paginate" || no "a write or --paginate"
@@ -242,18 +242,18 @@ git -C "$T/d4" add notes/status.md notes/old.md notes/nobody.md
 printf '{"data":{"repository":{"n7":{"__typename":"PullRequest","state":"MERGED"},"n8":null}},"errors":[{"type":"NOT_FOUND","path":["repository","n8"],"message":"Could not resolve to an issue or pull request with the number of 8."}]}' > "$T/fake/states.json"
 rm -f "$T/fake/calls"
 out=$(cd "$T/d4" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/d4out" --save "$T/d4.json" 2>&1); code=$?
-[ "$code" = 0 ] && grep -q "Calls #7 open, but #7 was merged" "$T/d4out/ALI.html" && ! grep -q "#8 was" "$T/d4out/ALI.html" \
+[ "$code" = 0 ] && grep -q "Says #7 is open, but #7 was merged" "$T/d4out/ALI.html" && ! grep -q "#8 was" "$T/d4out/ALI.html" \
   && ok "D4: a page that calls a merged pull request open, read from GitHub; a number GitHub does not know raises nothing" || { echo "$out"; no "D4 live ($code)"; }
 grep "issueOrPullRequest" "$T/fake/calls" | grep -q "n7:" && ! grep "issueOrPullRequest" "$T/fake/calls" | grep -qE "n(9|10|11|12|110):" \
   && [ "$(grep -c issueOrPullRequest "$T/fake/calls")" = 1 ] \
   && ok "... one request, and no lookup for another repository's number, one in code, an open pull request, or one on a superseded page or a page nobody owns" || { cat "$T/fake/calls"; no "D4 lookups"; }
 rm -f "$T/fake/calls"
 out=$(cd "$T/d4" && km dashboard --as ALI --snapshot "$T/d4.json" --out "$T/d4snap" 2>&1); code=$?
-[ "$code" = 0 ] && grep -q "Calls #7 open, but #7 was merged" "$T/d4snap/ALI.html" && ! [ -e "$T/fake/calls" ] \
+[ "$code" = 0 ] && grep -q "Says #7 is open, but #7 was merged" "$T/d4snap/ALI.html" && ! [ -e "$T/fake/calls" ] \
   && ok "... and the snapshot keeps the states: the same row without a request" || { echo "$out"; no "D4 from the snapshot ($code)"; }
 rm "$T/fake/states.json"
 out=$(cd "$T/d4" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/d4down" 2>&1); code=$?
-[ "$code" = 0 ] && ! grep -q "Calls #7" "$T/d4down/ALI.html" && grep -q "that pages call open still are could not be read" "$T/d4down/ALI.html" \
+[ "$code" = 0 ] && ! grep -q "Says #7" "$T/d4down/ALI.html" && grep -q "that pages call open still are could not be read" "$T/d4down/ALI.html" \
   && ok "... where the states cannot be read: no D4 row, a note says so" || { echo "$out"; no "D4 unread ($code)"; }
 
 echo "== ticket links"

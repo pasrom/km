@@ -62,9 +62,23 @@ expect = [("ALI", 101, "A1"), ("ALI", 102, "A2"), ("ALI", 103, "A3"), ("ALI", 10
 for viewer, n, sid in expect:
     got = rid(viewer, n)
     check(got == sid, f"#{n} for {viewer}: {sid} (got {got})")
-check(row("ALI", 101)["line"] == "Conflict with the default branch in 1 page", "A1 names the count of pages in conflict")
+check(row("ALI", 101)["line"] == "Your branch conflicts with the default branch (1 file changed on both sides)" and row("ALI", 101)["detail"] == "Changed on both sides: plant/page-0.md.",
+      f"A1 names the count of files in conflict, and which ({row('ALI', 101).get('detail')})")
+many_files = mutate(101, lambda p, s, n: s["overlap"].update({n: [f"plant/p{i}.md" for i in range(7)]}))
+check(row("ALI", 101, many_files)["detail"] == "Changed on both sides: plant/p0.md, plant/p1.md, plant/p2.md, plant/p3.md, plant/p4.md, and 2 more."
+      and row("ALI", 101, many_files)["line"].endswith("(7 files changed on both sides)"), "A1 names at most five files and counts the rest")
+A5_THEN = " `/km pr` reviews the changes, adds the sign-offs an AI may give, and sets the label."
+for what, fn, why in (("a km: label and no Last reviewed: line", lambda p, s, n: None, "Its description has no `Last reviewed:` line yet."),
+                      ("no km: label", lambda p, s, n: p["labels"]["nodes"].clear(), "It has no label that starts with `km:` yet."),
+                      ("a Last reviewed: line of an older commit", lambda p, s, n: p.update(body="Last reviewed: " + "1" * 40 + "\n"),
+                       "The `Last reviewed:` line in its description does not name the latest commit."),
+                      ("a Last reviewed: line that names no commit", lambda p, s, n: p.update(body="Last reviewed: pending\n"),
+                       "The `Last reviewed:` line in its description does not name the latest commit.")):
+    r = row("ALI", 105, mutate(105, fn))
+    check(r["id"] == "A5" and r["detail"] == why + A5_THEN, f"A5 with {what}: the detail names what is missing ({r['detail']})")
 check(row("ALI", 110)["todo"].startswith("Push again"), "A9 without a run record: push again")
-check(".github/workflows/x.yml" in row("ALI", 119)["todo"], "A9 for a control file names the file")
+check(row("ALI", 119)["todo"] == "Ask a maintainer to start the check." and ".github/workflows/x.yml" in row("ALI", 119)["detail"],
+      "A9 for a control file asks a maintainer and names the file")
 check(row("ALI", 102)["link"].endswith("/job/1"), "A2 links the failed check")
 check(row("BOB", 108)["link"].endswith("/files"), "R1 links the files view")
 check("(overdue)" in row("ALI", 117)["line"] and row("ALI", 117)["todo"] == "Remind BOB.", "W1 after the nudge limit: overdue, remind")
@@ -73,9 +87,9 @@ check(row("ALI", 114)["line"] == "CAR asks for your review (6 days)", "R1 shows 
 
 # --- precedence -----------------------------------------------------------------------------------
 r = row("ALI", 116)
-check(r["also"] == ["1 page needs a person's sign-off and nobody was asked",
-                    "Update your branch (only the generated index conflicts)"], f"A3 + A6 + A8 shows A3 with two chips ({r['also']})")
-check(row("ALI", 117)["also"] == ["Update your branch (only the generated index conflicts)"], "W1 + A8 shows W1, A8 as a chip")
+check(r["also"] == ["No reviewer yet for 1 page that needs a person's sign-off",
+                    "Only the generated index conflicts with the default branch"], f"A3 + A6 + A8 shows A3 with two chips ({r['also']})")
+check(row("ALI", 117)["also"] == ["Only the generated index conflicts with the default branch"], "W1 + A8 shows W1, A8 as a chip")
 check(row("ALI", 117)["group"] == "wait" and row("ALI", 101)["group"] == "turn", "W rows wait, A rows are your turn")
 ali = page("ALI")
 check([x["id"] for x in ali["turn"]][:1] == ["R1"], "someone waiting for you comes first in your turn")
@@ -89,14 +103,14 @@ bob = page("BOB")
 check([x["number"] for x in bob["drafts"]] == [113] and bob["drafts"][0]["also"] == ["conflict"], "a draft is listed for its author with its chips")
 check(rid("ALI", 105) == "A5" and "New comment" not in " ".join(row("ALI", 105)["also"]), "a bot's comment is no A4")
 check(d.facts(SNAP["prs"][17], SNAP, d.People(PEOPLE))["ci"] == "none", "green from another workflow alone is ci none, not pass")
-check(rid("ALI", 120) == "A5" or "nobody was asked" not in (row("ALI", 120) or {}).get("line", ""), "a reviewer who already reviewed still counts as asked")
-check("nobody was asked" not in " ".join([row("ALI", 120)["line"], *row("ALI", 120)["also"]]), "... and raises no A6")
+check(rid("ALI", 120) == "A5" or "No reviewer yet" not in (row("ALI", 120) or {}).get("line", ""), "a reviewer who already reviewed still counts as asked")
+check("No reviewer yet" not in " ".join([row("ALI", 120)["line"], *row("ALI", 120)["also"]]), "... and raises no A6")
 r = row("ALI", 121)
-check(r is not None and "files not checked" in r["notes"] and "check not checked" in r["notes"], "a failed read marks the row not checked, it is not dropped")
+check(r is not None and "changed files not read" in r["notes"] and "check result not read" in r["notes"], "a failed read marks the row not checked, it is not dropped")
 r = row("ALI", 122)
-check(r["id"] == "A1" and "conflict kind not checked" in r["notes"] and "pages not checked" in r["notes"],
+check(r["id"] == "A1" and "conflicting files not read" in r["notes"] and "some pages not read" in r["notes"] and "detail" not in r,
       f"unread blobs and an unread overlap are marked not checked ({r['id']}, {r['notes']})")
-check("conflict kind not checked" not in row("ALI", 101)["notes"] and "pages not checked" not in row("ALI", 101)["notes"],
+check("conflicting files not read" not in row("ALI", 101)["notes"] and "some pages not read" not in row("ALI", 101)["notes"],
       "... and only then")
 check("states:OPEN" in d.QUERY.replace(" ", ""), "only open pull requests are read: a merged one never appears")
 q = "".join(d.QUERY.split())
@@ -104,9 +118,9 @@ check("latestReviews(first:30){nodes{author{__typename login}authorAssociation s
       "the query reads the commit of each latest review (A7 tells the current head from an older commit by it)")
 check('"--paginate"' not in Path(d.__file__).read_text(encoding="utf-8"), "no --paginate in any call")
 s = mutate(108, lambda p, s, n: p.update(mergeable="UNKNOWN"))
-check("merge state not checked" in row("ALI", 108, s)["notes"] and any("had not yet computed" in x for x in page("ALI", s)["notes"]),
+check("not known yet if it conflicts" in row("ALI", 108, s)["notes"] and any("had not yet computed" in x for x in page("ALI", s)["notes"]),
       "a merge state GitHub has not computed is marked, not read as no conflict")
-check("merge state not checked" not in row("BOB", 108, s)["notes"], "... on the author's row only")
+check("not known yet if it conflicts" not in row("BOB", 108, s)["notes"], "... on the author's row only")
 
 # --- mutation checks: flip the one input, the row changes -----------------------------------------
 def gone(viewer, n, sid, fn, what):
@@ -135,7 +149,7 @@ for concl, want, sid in (("CANCELLED", ("none", "cancelled"), "A9"), ("STALE", (
         check(rid("DAV", 111, s111) != "M1" and rid("ALI", 111, s111) != "W2", f"... and no Ready to merge with a {concl} check {how}")
 s = mutate(110, lambda p, s, n: s["runs"].update({n: [{"name": "ci", "status": "completed", "conclusion": "cancelled", "url": "https://github.com/o/brain/actions/runs/110"}]}))
 r = row("ALI", 110, s)
-check(r["id"] == "A9" and r["line"] == "The check was cancelled: no result for your last push" and r["todo"] == "Re-run the check, or push again.",
+check(r["id"] == "A9" and r["line"] == "The check was cancelled and gave no result" and r["todo"] == "Run the check again, or push again.",
       f"A9: a cancelled ci run says so and asks for a re-run ({r['line']})")
 r = row("ALI", 107, mutate(107, lambda p, s, n: (p["latestReviews"]["nodes"].clear(), ci("ACTION_REQUIRED")(p, s, n))))
 check(r["id"] == "W3" and r["line"] == "The check waits for a maintainer's approval", f"a ci check waiting for approval: W3 ({r['id']})")
@@ -152,28 +166,31 @@ gone("ALI", 106, "A6", lambda p, s, n: p["reviewRequests"]["nodes"].append({"req
 gone("ALI", 107, "A7", lambda p, s, n: p["latestReviews"]["nodes"][0].update(state="COMMENTED"), "a reviewer's approval")
 
 # --- A7: an approval of the current head, on a page in review the approver owns -------------------------
-PR107 = "Ask Claude: `/km pr 107` (records the sign-off after checking the approval covers the current text). "
+PR107 = "Ask Claude to record the sign-off: `/km pr 107`. "
+COVERS = "`/km pr` records it only after it checks that the approval covers the current text."
 r = row("ALI", 107)
-check(r["todo"] == PR107 + "It runs `km approve plant/page-0.md --by BOB`." and r["line"] == "BOB approved the current head; the sign-off is not in the page yet",
+check(r["todo"] == PR107 + "It runs `km approve plant/page-0.md --by BOB`." and r["line"] == "BOB approved the latest commit, but the sign-off is not recorded yet"
+      and r["detail"] == COVERS,
       "A7: a fresh approval on a page in review the approver owns goes through /km pr, naming --by with their initials")
 r = row("ALI", 131)
 check(r["id"] == "A7" and r["todo"] == PR107.replace("107", "131") + "It runs `km approve plant/page-0.md --by BOB`."
-      and len(r["also"]) == 1 and r["also"][0].endswith("since your last push"),
+      and len(r["also"]) == 1 and r["also"][0].startswith(("New comment from ", "BOB replied to your review request")),
       f"an approval after the author's last push and comment (the usual case): A7 leads with its todo, A4 is a chip ({r})")
 r = row("ALI", 107, mutate(107, lambda p, s, n: p["comments"]["nodes"].clear()))
-check(r["id"] == "A7" and r["todo"].startswith(PR107) and len(r["also"]) == 1 and r["also"][0].endswith("since your last push"),
+check(r["id"] == "A7" and r["todo"].startswith(PR107) and len(r["also"]) == 1 and r["also"][0].startswith(("New comment from ", "BOB replied to your review request")),
       f"... and so on #107 once the author's later comment is gone ({r})")
 r = row("ALI", 129, mutate(129, lambda p, s, n: p["comments"]["nodes"].append(
     {"author": {"__typename": "User", "login": "bob"}, "createdAt": "2031-03-06T10:00:00Z", "url": "https://github.com/o/brain/pull/129#c"})))
-check(r["id"] == "A7" and r["todo"].startswith("Ask BOB to approve again") and r["also"] == ["New comment from BOB since your last push"],
+check(r["id"] == "A7" and r["todo"].startswith("Ask BOB to approve again") and r["also"] == ["New comment from BOB"],
       f"an older approval and a new comment: A7 (ask again) leads, A4 is a chip ({r})")
 r = row("ALI", 129)
-check(r["id"] == "A7" and "--by" not in r["todo"] and "/km pr" not in r["todo"]
-      and r["line"] == "BOB approved an older commit, not the current head; the page changed since"
-      and r["todo"] == "Ask BOB to approve again: the page changed after the approval (its content, owner, status or level, or it was not there).",
+check(r["id"] == "A7" and "--by" not in r["todo"] + r["detail"] and "/km pr" not in r["todo"] + r["detail"]
+      and r["line"] == "BOB approved an older commit, and the page changed since"
+      and r["todo"] == "Ask BOB to approve again."
+      and r["detail"] == "The page changed after the approval: its text, owner, status or sign-off level changed, or the page is new.",
       f"A7: an approval of an older commit where the page's content changed asks again, no --by ({r})")
 r = row("ALI", 132)
-check(r["id"] == "A7" and r["line"] == "BOB approved an older commit with the same content; the sign-off is not in the page yet"
+check(r["id"] == "A7" and r["line"] == "BOB approved an older commit with the same content, but the sign-off is not recorded yet"
       and r["todo"] == PR107.replace("107", "132") + "It runs `km approve plant/page-0.md --by BOB`.",
       f"A7: an older approval where the page's content (body and content fields) is the same at the head: /km pr records it ({r})")
 for what, fn in (("an older snapshot without the comparison", lambda p, s, n: s.pop("review_pages")),
@@ -182,18 +199,19 @@ for what, fn in (("an older snapshot without the comparison", lambda p, s, n: s.
                  ("a page absent at the approval's commit", lambda p, s, n: s["review_pages"].update({f"{'0' * 36}{9132:04x}:plant/page-0.md": None})),
                  ("a review without its commit", lambda p, s, n: p["latestReviews"]["nodes"][0].pop("commit"))):
     r = row("ALI", 132, mutate(132, fn))
-    check(r["id"] == "A7" and "--by" not in r["todo"] and "older commit, not the current head" in r["line"],
+    check(r["id"] == "A7" and "--by" not in r["todo"] + r["detail"] and r["line"].startswith("BOB approved an older commit, and "),
           f"A7 with {what}: no --by, the older approval does not count as covering ({r['line']} / {r['todo']})")
 for what, then in (("a draft owned by ALI", {"status": "draft", "owners": ["ALI"]}), ("owned by someone else", {"owners": ["ALI"]}),
                    ("a draft", {"status": "draft"}), ("at level ai", {"level": "ai"}), ("owned by @bob", {"owners": ["@bob"]})):
     r = row("ALI", 132, mutate(132, lambda p, s, n: s["review_pages"][f"{9132:040x}:plant/page-0.md"].update(then)))
-    check(r["id"] == "A7" and "--by" not in r["todo"] and r["todo"].startswith("Ask BOB to approve again"),
+    check(r["id"] == "A7" and "--by" not in r["todo"] + r["detail"] and r["todo"].startswith("Ask BOB to approve again"),
           f"A7: same content, but at the approval's commit the page was {what}: ask again, no --by ({r['todo']})")
 r = row("ALI", 132, mutate(132, lambda p, s, n: (s["docs"][n][0].update(digest=None), s["review_pages"].update({f"{9132:040x}:plant/page-0.md": None}))))
-check("--by" not in r["todo"], "A7: a page with no digest on either side (frontmatter that does not parse) is not the same content")
+check("--by" not in r["todo"] + (r.get("detail") or ""), "A7: a page with no digest on either side (frontmatter that does not parse) is not the same content")
 r = row("ALI", 132, mutate(132, lambda p, s, n: s.pop("review_pages")))
-check(r["line"] == "BOB approved an older commit, not the current head; the page was not compared here"
-      and r["todo"] == "Ask Claude: `/km pr 132`: it checks whether the page changed since the approval; if it did, ask BOB to approve again.",
+check(r["line"] == "BOB approved an older commit, and km could not compare the page"
+      and r["todo"] == "Ask Claude to check the approval: `/km pr 132`. If the page changed, ask BOB to approve again."
+      and r["detail"] == "km could not compare the page at the approved commit with the page now.",
       f"A7: where this page could not compare the content it says so and sends to /km pr, which compares it ({r})")
 check(d.content_digest("---\ntitle: T\nstatus: review\nowner: BOB\n---\nbody\n") == d.content_digest("---\ntitle: T\nstatus: accepted\nowner: CAR\nreviewed_by: x\n---\nbody\n")
       != d.content_digest("---\ntitle: T2\nstatus: review\n---\nbody\n") and d.content_digest("no frontmatter") is None
@@ -208,49 +226,53 @@ check(f["approved_by_reviewer"] == [] and f["approved_stale"] == ["BOB"], "A7: n
 for what, fn in [("a draft", lambda d0: d0.update(status="draft")), ("someone else's", lambda d0: d0.update(owners=["ALI"])),
                  ("an accepted (unsigned)", lambda d0: d0.update(status="accepted")), ("a page of unknown status", lambda d0: d0.pop("status"))]:
     r = row("ALI", 107, mutate(107, lambda p, s, n: fn(s["docs"][n][0])))
-    check(r["id"] == "A7" and r["todo"] == "Ask Claude: `/km pr 107`: it checks which page in review the approval may sign off, if any, and records only that."
-          and r["line"] == "BOB approved the current head; no page in review here is theirs",
+    check(r["id"] == "A7" and r["todo"] == "Ask Claude to check what the approval covers: `/km pr 107`." and "--by" not in r["detail"]
+          and r["line"] == "BOB approved the latest commit, but no sign-off is recorded"
+          and r["detail"] == "No page in review here is theirs. `/km pr` records a sign-off only for a page the approval covers.",
           f"A7 on {what} page: /km pr, no --by ({r['todo']})")
     r = row("ALI", 129, mutate(129, lambda p, s, n: fn(s["docs"][n][0])))
-    check(r["line"] == "BOB approved an older commit; no page in review here is theirs" and "--by" not in r["todo"]
-          and r["todo"].startswith("Ask Claude: `/km pr 129`: it checks whether the approval still covers a page"),
+    check(r["line"] == "BOB approved an older commit, but no sign-off is recorded" and "--by" not in r["todo"] + r["detail"]
+          and r["todo"] == "Ask Claude to check the approval: `/km pr 129`. If it no longer covers a page, ask BOB to approve again." and r["detail"].startswith("No page in review here is theirs."),
           f"... and an older approval of {what} page says so and goes to /km pr ({r['todo']})")
 two = mutate(107, lambda p, s, n: (s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["CAR"]}),
                                    p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
                                                                         "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z", "commit": {"oid": p["headRefOid"]}})))
 r = row("ALI", 107, two)
-check(r["line"].startswith("BOB, CAR approved the current head") and r["todo"].endswith(
+check(r["line"].startswith("BOB, CAR approved the latest commit") and r["todo"].endswith(
       "It runs `km approve plant/page-0.md --by BOB`, `km approve plant/page-1.md --by CAR`."), f"A7: each approver on the page they own ({r['todo']})")
 signed = mutate(129, lambda p, s, n: (s["docs"][n][0].update(signed=True), s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "signed": False, "owners": ["ALI"]})))
-check(row("ALI", 129, signed)["todo"].startswith("Ask Claude: `/km pr 129`: it checks"),
+check(row("ALI", 129, signed)["todo"] .startswith("Ask Claude to check the approval: `/km pr 129`."),
       "A7: once the approver's page is signed (a new head), an older approval goes to /km pr, not straight to approve again")
 for n, at in ((127, "@mallory"), (128, "@car")):
     r = row("ALI", n)
-    check(r["id"] == "A7" and "km approve" not in r["todo"] and "--by" not in r["todo"]
-          and r["line"] == f"{at} approved, not in the people map: no sign-off", f"#{n}: an unmapped approver is {at}, no --by ({r})")
+    check(r["id"] == "A7" and "km approve" not in r["todo"] + r["detail"] and "--by" not in r["todo"] + r["detail"]
+          and r["line"] == f"{at} approved, but is not in the people map" and r["detail"] == "An approval from a login outside the people map is no sign-off.", f"#{n}: an unmapped approver is {at}, no --by ({r})")
     f = d.facts(next(p for p in SNAP["prs"] if p["number"] == n), SNAP, d.People(PEOPLE))
     check(f["approved_by_reviewer"] == [] and f["approved_not_counted"] == [at], f"#{n}: {at} is not counted as an approval")
 check("CAR" not in row("ALI", 128)["line"] + row("ALI", 128)["todo"], "a login that looks like initials is never shown as them")
+two_out = mutate(127, lambda p, s, n: p["latestReviews"]["nodes"].append({**p["latestReviews"]["nodes"][0], "author": {"__typename": "User", "login": "zed"}}))
+check(row("ALI", 127, two_out)["line"] == "@mallory, @zed approved, but are not in the people map", f"A7: two outsiders take 'are' ({row('ALI', 127, two_out)['line']})")
 member = mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0].update(authorAssociation="MEMBER"))
 check("--by" not in row("ALI", 127, member)["todo"], "with a people map, an unmapped member's approval is not counted either")
 both = mutate(107, lambda p, s, n: p["latestReviews"]["nodes"].append(
     {"author": {"__typename": "User", "login": "mallory"}, "authorAssociation": "NONE", "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z",
      "commit": {"oid": p["headRefOid"]}}))
 r = row("ALI", 107, both)
-check(r["todo"].endswith("--by BOB`.") and "(@mallory approved too, not in the people map: no sign-off)" in r["line"],
+check(r["todo"].endswith("--by BOB`.") and r["detail"] == COVERS + " @mallory approved too, but is not in the people map: no sign-off." and "mallory" not in r["line"],
       "a mapped and an unmapped approval: --by the mapped initials, the other named as @login")
 mixed = mutate(107, lambda p, s, n: (s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md", "owners": ["CAR"]}),
                                      p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
                                                                           "state": "APPROVED", "submittedAt": "2031-03-02T11:00:00Z", "commit": {"oid": "9" * 40}})))
 r = row("ALI", 107, mixed)
-check(r["line"] == "BOB approved the current head; the sign-off is not in the page yet (CAR approved an older commit, which does not cover plant/page-1.md)"
+check(r["line"] == "BOB approved the latest commit, but the sign-off is not recorded yet"
+      and r["detail"] == COVERS + " CAR approved an older commit, which does not cover plant/page-1.md."
       and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
       f"A7: a fresh and an older approval, each on a page its approver owns: --by only for the fresh one, the older named in the line ({r})")
 carol_head = lambda p: p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
                                                             "state": "APPROVED", "submittedAt": "2031-03-04T11:00:00Z", "commit": {"oid": p["headRefOid"]}})
 both_own = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), carol_head(p)))
 r = row("ALI", 107, both_own)
-check(r["line"].startswith("BOB, CAR approved the current head") and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
+check(r["line"].startswith("BOB, CAR approved the latest commit") and r["todo"].endswith("It runs `km approve plant/page-0.md --by BOB`."),
       f"A7: two owners of one page who both approved: one km approve for the page ({r['todo']})")
 two_pages = mutate(107, lambda p, s, n: s["docs"][n].append({**s["docs"][n][0], "path": "plant/page-1.md"}))
 check(row("ALI", 107, two_pages)["todo"].endswith("It runs `km approve plant/page-0.md plant/page-1.md --by BOB`."),
@@ -289,16 +311,16 @@ def page1(p, s, n, owners=("BOB",), then=True):     # a second page in review on
     s["review_pages"][f"{K132}:plant/page-1.md"] = {**s["review_pages"][f"{K132}:plant/page-0.md"], "owners": list(owners),
                                                   **({} if then else {"digest": "0badc0de0badc0de"})}
 r = row("ALI", 132, mutate(132, lambda p, s, n: page1(p, s, n, then=False)))
-check(r["line"] == "BOB approved an older commit with the same content; the sign-off is not in the page yet "
-      "(BOB approved an older commit, which does not cover plant/page-1.md)" and r["todo"].endswith("`km approve plant/page-0.md --by BOB`."),
+check(r["line"] == "BOB approved an older commit with the same content, but the sign-off is not recorded yet"
+      and r["detail"] == COVERS + " BOB approved an older commit, which does not cover plant/page-1.md." and r["todo"].endswith("`km approve plant/page-0.md --by BOB`."),
       f"A7: one approver, one page the same and one changed: the line names the page the approval does not cover ({r['line']})")
 fresh_car = lambda p: p["latestReviews"]["nodes"].append({"author": {"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER",
                                                           "state": "APPROVED", "submittedAt": "2031-03-06T11:00:00Z", "commit": {"oid": p["headRefOid"]}})
 r = row("ALI", 132, mutate(132, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), fresh_car(p))))
-check(r["todo"].endswith("It runs `km approve plant/page-0.md --by CAR`.") and "does not cover" not in r["line"],
+check(r["todo"].endswith("It runs `km approve plant/page-0.md --by CAR`.") and "does not cover" not in r["line"] + (r.get("detail") or ""),
       f"A7: a page two owners approved goes to the approval of the head first, and the older one is not asked again ({r['todo']})")
 r = row("ALI", 129, mutate(129, lambda p, s, n: (s["docs"][n][0].update(owners=["BOB", "CAR"]), fresh_car(p))))
-check("does not cover" not in r["line"] and "approve again" not in r["todo"],
+check("does not cover" not in r["line"] + (r.get("detail") or "") and "approve again" not in r["todo"],
       f"A7: an older approval of a page another approval covers asks nobody again ({r['line']})")
 r = row("ALI", 107, mutate(107, lambda p, s, n: s["docs"][n][0].update(path="plant/a b;c.md")))
 check(r["todo"].endswith("It runs `km approve 'plant/a b;c.md' --by BOB`."), f"A7: a path in the command is quoted for the shell ({r['todo']})")
@@ -306,15 +328,18 @@ owned = mutate(107, lambda p, s, n: (s["docs"][n][0].update(owners=["ALI"]), s["
 check(row("ALI", 107, owned)["todo"].endswith("It runs `km approve plant/page-1.md --by BOB`."), "A7 names only the open page the approver owns")
 nomap = lambda s, n: d.build(s, "alice", {}, [], own_pages=False)["turn"]
 r = next(x for x in nomap(SNAP, 127) if x["number"] == 127)
-check("--by" not in r["todo"] and r["line"].startswith("@mallory approved, not in"), "no people map: an outsider (NONE) is not counted")
+check("--by" not in r["todo"] + (r.get("detail") or "") and r["line"].startswith("@mallory approved, but is not in"), "no people map: an outsider (NONE) is not counted")
 r = next(x for x in nomap(member, 127) if x["number"] == 127)
-check(r["line"] == "@mallory approved the current head; no people map gives the initials" and "--by" not in r["todo"] and "`/km pr 127`" in r["todo"],
+check(r["line"] == "@mallory approved the latest commit, but no sign-off is recorded" and r["detail"].startswith("No people map gives the initials.")
+      and "--by" not in r["todo"] + r["detail"] and "`/km pr 127`" in r["todo"],
       "no people map: a member's approval counts, goes to /km pr, and km approve gets no login as initials")
 r = next(x for x in d.build(SNAP, "ALI", {"alice": "ALI"}, [], roster=False)["turn"] if x["number"] == 107)
-check(r["line"].startswith("@bob approved the current head; no people map") and "/km pr 107" in r["todo"] and "--by" not in r["todo"],
+check(r["line"].startswith("@bob approved the latest commit, but no sign-off") and r["detail"].startswith("No people map") and "/km pr 107" in r["todo"]
+      and "--by" not in r["todo"] + r["detail"],
       "only the viewer's own initials (no roster): the association fallback still applies")
 r = next(x for x in nomap(SNAP, 129) if x["number"] == 129)
-check(r["line"] == "@bob approved an older commit; no people map gives the initials" and r["todo"].endswith("ask @bob to approve again."),
+check(r["line"] == "@bob approved an older commit, but no sign-off is recorded" and r["detail"] == "No people map gives the initials."
+      and r["todo"].endswith("ask @bob to approve again."),
       "no people map: a member's approval of an older commit asks again")
 check("--by" not in next(x for x in nomap(mutate(127, lambda p, s, n: p["latestReviews"]["nodes"][0].pop("authorAssociation")), 127)
                          if x["number"] == 127)["todo"], "no people map and no authorAssociation (an older snapshot): not counted")
@@ -336,9 +361,10 @@ check(rid("BOB", 103, mutate(103, lambda p, s, n: p["reviewThreads"]["nodes"][0]
       "W4 gives way to R2 once the author answered")
 label_by_bob = mutate(111, lambda p, s, n: s["docs"][n][0].update(level="human"))
 check(rid("DAV", 111, label_by_bob) == "M1", "a label another person applied counts whatever the levels")
-check(row("DAV", 111)["todo"] == "Merge (rebase) after a last look: open change requests, unsigned human pages and a push "
-      "after the label that moved the `Last reviewed:` line along are checked neither here nor by `km ready` (a push that "
-      "left the line behind drops this row).", "M1 asks for a last look: neither this row nor km ready checks these")
+check(row("DAV", 111)["todo"] == 'Check the points below, then press "Rebase and merge".'
+      and row("DAV", 111)["detail"] == "Neither this page nor `km ready` checks these points. Look for open change requests and for "
+      "unsigned pages that need a person. Look for a push after the label that moved the `Last reviewed:` line.",
+      "M1 asks for a last look: neither this row nor km ready checks these")
 check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(headRefOid="9" * 40))) != "M1",
       "M1: a push after the label that left the Last reviewed: line behind drops the row, as its todo says")
 check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(body=(p.get("body") or "") + "\nLast reviewed: pending"))) != "M1",
@@ -358,14 +384,15 @@ for what, fn in [("its author", lambda a: None), ("its author, in other case", l
     r_dav, r_ali = row("DAV", 126, s), row("ALI", 126, s)
     check(r_dav["id"] == "M3" and "Ready to merge" not in [r_dav["line"], *r_dav["also"]] and not r_dav["todo"].startswith("Merge (rebase) once")
           and "km ready o/brain 126" in r_dav["todo"], f"km:ready set by {what}: the maintainer runs km ready, no Ready to merge")
-    check(r_ali["id"] == "W2" and "km ready" in r_ali["line"] and any("`km ready` decides" in x for x in r_ali["notes"]),
-          f"... and the author's row says km ready decides ({what})")
+    check(r_ali["id"] == "W2" and r_ali["line"] == "Labelled ready: waits for a maintainer to check the label" and "`km ready`" in r_ali["detail"]
+          and any("ready label" in x for x in r_ali["notes"]), f"... and the author's row says km ready decides ({what}: {r_ali['notes']})")
 # the self-promotion case: a doc that was `approval: human` at the base is `ai` at the head; the page reads
 # only the head, so its own label never makes it Ready to merge
 promo = mutate(126, lambda p, s, n: s["docs"][n][0].update(level="ai"))
 check(rid("DAV", 126, promo) == "M3" and "Ready to merge" not in d.render(page("DAV", promo), "brain").split("#126")[1].split("</div>")[0],
       "a self-labelled pull request whose pages read ai at the head is not Ready to merge")
-check(not any("`km ready` decides" in x for x in row("ALI", 111)["notes"]), "... and a label another person set has no such chip")
+check(not any("ready label" in x for x in row("ALI", 111)["notes"]) and "detail" not in row("ALI", 111),
+      "... and a label another person set has no such chip, and no detail on the default branch")
 gone("DAV", 126, "M3", lambda p, s, n: p["labels"]["nodes"].clear(), "the label")
 gone("DAV", 126, "M3", lambda p, s, n: p.update(baseRefName="other"), "the default branch as base")
 
@@ -381,8 +408,10 @@ check(rid("DAV", 112, own119) == "M2", "the maintainer's own pull request waitin
 def wf(p, s, n):
     s["files"][n].append({"filename": ".github/workflows/y.yml", "previous_filename": None, "status": "modified", "sha": "e" * 40})
 theirs, mine = mutate(112, wf), mutate(112, lambda p, s, n: (wf(p, s, n), p["author"].update(login="dave")))
-check(row("DAV", 112, mine)["todo"] == row("DAV", 112, theirs)["todo"] == "Look at .github/workflows/y.yml, then Approve and run.",
-      "... with the same text as on anyone's, naming the control file")
+check((row("DAV", 112, mine)["line"], row("DAV", 112, mine)["todo"], row("DAV", 112, mine)["detail"])
+      == (row("DAV", 112, theirs)["line"], row("DAV", 112, theirs)["todo"], row("DAV", 112, theirs)["detail"])
+      and ".github/workflows/y.yml" in row("DAV", 112, mine)["detail"] and "outside" not in str(row("DAV", 112, mine)).lower(),
+      "... with the same text as on anyone's, naming the control file, never calling it an outside change")
 check(rid("DAV", 111, mutate(111, lambda p, s, n: p.update(baseRefName="other"))) != "M1", "M1 needs the default branch as base")
 
 # --- guards each rule keeps --------------------------------------------------------------------------
@@ -397,7 +426,7 @@ gone("BOB", 114, "R3", lambda p, s, n: p["comments"]["nodes"].append(
 many = mutate(116, lambda p, s, n: (ci("FAILURE")(p, s, n), p.update(body="A change."), p["comments"]["nodes"].append(
     {"author": {"__typename": "User", "login": "carol"}, "createdAt": "2031-03-09T10:00:00Z", "url": "https://github.com/o/brain/pull/116#c"})))
 r = row("ALI", 116, many)
-check(r["id"] == "A2" and r["also"] == ["1 review comment is open", "New comment from CAR since your last push", "Not prepared for the merge"],
+check(r["id"] == "A2" and r["also"] == ["1 review comment is open", "New comment from CAR", "Not prepared for the merge yet"],
       f"at most three later matches become chips ({r['also']})")
 
 # --- a login the people map lacks is named @login, never as bare letters -------------------------------
@@ -419,16 +448,16 @@ AB = {**PEOPLE, "abby": "AB"}
 check(line_of("ALI", 103, mutate(103, changes_by("AB")), AB)[0] == "@AB requested changes",
       "A3: an unmapped login that looks like initials is named @AB")
 check(line_of("ALI", 103, mutate(103, changes_by("abby")), AB)[0] == "AB requested changes", "A3: a mapped login keeps its initials")
-check(line_of("ALI", 104)[0] == "New comment from BOB since your last push", "A4: a mapped commenter is named by initials")
+check(line_of("ALI", 104)[0] == "New comment from BOB", "A4: a mapped commenter is named by initials")
 NO_MAP: dict = {}
-check(line_of("alice", 104, people=NO_MAP, own=False)[0] == "New comment from @bob since your last push", "A4: no people map, the commenter is @bob")
-check(line_of("alice", 123, people=NO_MAP, own=False)[0] == "@bob answered your review request since your last push",
+check(line_of("alice", 104, people=NO_MAP, own=False)[0] == "New comment from @bob", "A4: no people map, the commenter is @bob")
+check(line_of("alice", 123, people=NO_MAP, own=False)[0] == "@bob replied to your review request",
       "A4 (answered): no people map, @bob")
-check(line_of("alice", 108, people=NO_MAP, own=False)[0] == "Waits for @bob since 2 days", "W1: no people map, @bob")
+check(line_of("alice", 108, people=NO_MAP, own=False)[0] == "Waits for a review from @bob for 2 days", "W1: no people map, @bob")
 check(line_of("bob", 108, people=NO_MAP, own=False) == ("@alice asks for your review (2 days)", "@alice"),
       "R1 and the row's author: no people map, @alice")
-check(line_of("bob", 103, people=NO_MAP, own=False)[0] == "You commented; waits for @alice", "W4: no people map, @alice")
-check(line_of("bob", 123, people=NO_MAP, own=False)[0] == "You answered; waits for @alice", "W5: no people map, @alice")
+check(line_of("bob", 103, people=NO_MAP, own=False)[0] == "Waits for @alice to reply to your comment", "W4: no people map, @alice")
+check(line_of("bob", 123, people=NO_MAP, own=False)[0] == "Waits for @alice to reply to you", "W5: no people map, @alice")
 h = d.render(d.build(SNAP, "bob", NO_MAP, [], own_pages=False), "brain")
 check("by @alice" in h and "by alice" not in h, "the page names an unmapped author @alice")
 lt = mutate(103, changes_by("a<b"))
@@ -463,15 +492,15 @@ r = row("DAV", 103, dav_changes)
 check(r is None or not r["yours"], "... and it is not on dave's page as his own")
 line = lambda n, snap: (line_of("ALI", n, snap) or (None,))[0]     # None: the row is gone
 ali_too = mutate(104, comment_by("ALI"))
-check(line(104, ali_too) == "New comment from @ALI, BOB since your last push",
+check(line(104, ali_too) == "New comment from @ALI, BOB",
       "an outsider comment by ALI is not alice's activity: A4 stays and names @ALI")
 one, two = mutate(104, comment_by("carol", "CAR")), mutate(104, comment_by("CAR", "carol"))
-check(line(104, one) == line(104, two) == "New comment from @CAR, BOB, CAR since your last push",
+check(line(104, one) == line(104, two) == "New comment from @CAR, BOB, CAR",
       f"carol and the outsider CAR are two people, named the same in either order ({line(104, one)})")
-check(line(104, mutate(104, comment_by("Carol"))) == "New comment from BOB, CAR since your last push",
+check(line(104, mutate(104, comment_by("Carol"))) == "New comment from BOB, CAR",
       "a mapped login in another case is still its person, named by the initials")
 team = mutate(108, lambda p, s, n: p["reviewRequests"]["nodes"].append({"requestedReviewer": {"__typename": "Team", "slug": "docs"}}))
-check(line_of("ALI", 108, team)[0].startswith("Waits for BOB, team:docs"), f"W1 names a team request as team:slug ({line_of('ALI', 108, team)[0]})")
+check(line_of("ALI", 108, team)[0].startswith("Waits for a review from BOB, team:docs"), f"W1 names a team request as team:slug ({line_of('ALI', 108, team)[0]})")
 erin = mutate(104, author_is("erin"))
 check(next(x for x in d.build(erin, "erin", PEOPLE, [], own_pages=False)["turn"] if x["number"] == 104)["yours"],
       "with a people map, a viewer it lacks (by login) still has their own PR")
@@ -489,7 +518,7 @@ check(next(x for x in d.build(erin, "ERIN", PEOPLE, [], own_pages=False)["turn"]
 check([x["number"] for x in d.build(erin_draft, "Erin", PEOPLE, [], own_pages=False)["drafts"]] == [113],
       "with a people map, a viewer it lacks, by login in another case, still has their own draft")
 one, two = mutate(104, comment_by("Eve", "eve")), mutate(104, comment_by("eve", "Eve"))
-check(line(104, one) == "New comment from @Eve, BOB since your last push" and line(104, two) == "New comment from @eve, BOB since your last push",
+check(line(104, one) == "New comment from @Eve, BOB" and line(104, two) == "New comment from @eve, BOB",
       f"one login in two cases is one person, named as first seen ({line(104, one)} / {line(104, two)})")
 # no people map: a login is still @login, never the initials of a page's owner
 bob_login = d.build(SNAP, "BOB", NO_MAP, [], own_pages=False)
@@ -681,7 +710,7 @@ live = d.collect(Path(os.environ["KM_ROOT"]), "o/brain", d.t(SNAP["now"]))
 got = [(x["path"], x["read"]) for x in live["docs"]["132"]]
 r = next(x for x in d.build(live, "ALI", PEOPLE, [])["turn"] if x["number"] == 132)
 check(got == [("plant/page-0.md", False), ("plant/page-1.md", False), ("plant/page-2.md", True)]
-      and any("could not be read, marked not checked: #132 plant/page-0.md, #132 plant/page-1.md" in x for x in live["notes"]) and "pages not checked" in r["notes"]
+      and any("could not be read, marked not read: #132 plant/page-0.md, #132 plant/page-1.md" in x for x in live["notes"]) and "some pages not read" in r["notes"]
       and d.render(d.build(live, "ALI", PEOPLE, []), "brain"),
       f"a self-referencing alias or a frontmatter nested too deeply: that page not read (a note says so), the page still written ({got})")
 many = copy.deepcopy(pr132)
@@ -707,14 +736,14 @@ d.read_prs, d.read_files, d.read_blobs, d.local_pages = real
 d.gh_run = real_gh
 
 # --- rule A: a requested reviewer who answered after the last push ----------------------------------
-check(rid("BOB", 123) == "W5" and row("BOB", 123)["group"] == "wait" and row("BOB", 123)["line"] == "You answered; waits for ALI",
+check(rid("BOB", 123) == "W5" and row("BOB", 123)["group"] == "wait" and row("BOB", 123)["line"] == "Waits for ALI to reply to you",
       "a requested reviewer who commented after the last push waits on the author")
-check(rid("ALI", 123) == "A4" and row("ALI", 123)["line"] == "BOB answered your review request since your last push"
+check(rid("ALI", 123) == "A4" and row("ALI", 123)["line"] == "BOB replied to your review request"
       and not any(x.startswith("Waits for") for x in row("ALI", 123)["also"]), "... and the author's row says the reviewer answered, no W1")
 check(rid("BOB", 124) == "R1" and row("BOB", 124)["line"] == "ALI asks for your review (3 days)",
       "a push after the comment gives the turn back; days count from the push, the later of push and request")
 check(rid("BOB", 125) == "R1", "a request after the review gives the turn back")
-check(row("ALI", 125)["also"] == ["Waits for BOB since 5 days"], "W1 counts days from the later request")
+check(row("ALI", 125)["also"] == ["Waits for a review from BOB for 5 days"], "W1 counts days from the later request")
 r = row("ALI", 130)
 check(r["id"] == "W1" and r["group"] == "wait" and not any("requested changes" in x for x in [r["line"], *r["also"]]) and rid("BOB", 130) == "R1",
       f"A3 after a push and a new request to the reviewer: the author waits (W1), the reviewer's turn (R1) ({r})")
@@ -758,7 +787,7 @@ for actor, want, what in (({"__typename": "Bot", "login": "review-helper"}, "W5"
                           ({"__typename": "User", "login": "carol"}, "R1", "a person in the people map"),
                           ("absent", "R1", "nobody saved (an older snapshot: as before)")):
     s = mutate(123, asked_again(actor))
-    check(rid("BOB", 123, s) == want and row("ALI", 123, s)["line"].startswith("BOB answered" if want == "W5" else "New comment from BOB"),
+    check(rid("BOB", 123, s) == want and row("ALI", 123, s)["line"].startswith("BOB replied" if want == "W5" else "New comment from BOB"),
           f"rule A: a new request after the answer, made by {what}: {'still waits on the author' if want == 'W5' else 'the reviewer turn again'} "
           f"(BOB {rid('BOB', 123, s)}, ALI {rid('ALI', 123, s)})")
 bot_again = mutate(130, lambda p, s, n: p["timelineItems"]["nodes"][-1].update(actor={"__typename": "Bot", "login": "review-helper"}))
@@ -771,7 +800,8 @@ check(rid("BOB", 123, by_bot) == "R1", "a bot's comment answers nothing")
 check([(x["id"], x["path"]) for x in bob["pages"]] == [
     ("D1", "plant/overdue.md"), ("D3", "plant/in-review-ai.md"), ("D3", "plant/in-review-human.md"),
     ("D2", "plant/soon.md"), ("D5", "plant/draft.md")], f"your pages: overdue, in review, due soon, drafts ({[x['path'] for x in bob['pages']]})")
-check(bob["pages"][1]["todo"] == "Ask Claude `/km review plant/in-review-ai.md`." and bob["pages"][2]["todo"] == "Ask a colleague to review it.",
+check(bob["pages"][1]["todo"] == "Ask Claude to review it and sign it off: `/km review plant/in-review-ai.md`."
+      and bob["pages"][2]["todo"] == "Ask a colleague to review it and sign it off." and "Claude" not in bob["pages"][2]["line"] + bob["pages"][2]["todo"],
       "D3 says who signs off by level")
 check(not any(x["path"] == "plant/alices.md" for x in bob["pages"]), "another owner's page is not yours")
 def day(today: str, now: str | None = None) -> dict:
@@ -823,10 +853,10 @@ def d4(snap):
 ment = copy.deepcopy(SNAP)
 ment["pages"][1]["open_mentions"] = [131, 140, 141, 142, 143]
 ment["mentions"] = {"131": "OPEN", "140": "MERGED", "141": "CLOSED", "142": None}
-check(d4(ment) == [("D4", "Calls #140, #141 open, but #140 was merged, #141 was closed"), ("D2", "Review due on 2031-04-02")],
+check(d4(ment) == [("D4", "Says #140, #141 are open, but #140 was merged, #141 was closed"), ("D2", "Review due on 2031-04-02")],
       f"D4: a merged and a closed pull request the page calls open, beside the page's other row; open, issue and unread raise nothing ({d4(ment)})")
-check(next(r for r in page("BOB", ment)["pages"] if r["id"] == "D4")["todo"] == "Update the page in a PR: say what became of the pull request.",
-      "D4 asks for an update in a PR")
+check(next(r for r in page("BOB", ment)["pages"] if r["id"] == "D4")["todo"] == "Update the page in a pull request. Say what became of the pull request.",
+      "D4 asks for an update in a pull request")
 check([x["id"] for x in page("ALI", ment)["pages"]] == [x["id"] for x in page("ALI")["pages"]], "D4 is only on the page owner's list")
 old_snap = copy.deepcopy(ment)
 del old_snap["mentions"]
@@ -1266,11 +1296,11 @@ for viewer, a, b, sid, ka, kb in (("ALI", 108, 117, "W1", "wait_review", "remind
 for n in (127, 128):
     check((rid("ALI", n), row("ALI", n)["kind"]) == ("A7", "ask_review"), f"A7 #{n}: an approver not in the people map is ask_review ({row('ALI', n)['kind']})")
 r = row("ALI", 132, mutate(132, lambda p, s, n: s.pop("review_pages")))
-check(r["id"] == "A7" and "not compared here" in r["line"] and r["kind"] == "prepare_pr",
+check(r["id"] == "A7" and "could not compare" in r["line"] and r["kind"] == "prepare_pr",
       f"A7: an older approval this page could not compare is prepare_pr (/km pr compares it) ({r['kind']})")
 for n in (107, 129):
     r = row("ALI", n, mutate(n, lambda p, s, n: s["docs"][n][0].update(owners=["ALI"])))
-    check(r["id"] == "A7" and "no page in review here is theirs" in r["line"] and r["kind"] == "prepare_pr",
+    check(r["id"] == "A7" and "No page in review here is theirs" in r["detail"] and r["kind"] == "prepare_pr",
           f"A7 #{n}: an approval on no page in review the approver owns is prepare_pr ({r['kind']})")
 r = row("ALI", 110, mutate(110, lambda p, s, n: s["runs"].update({n: [{"name": "ci", "status": "completed", "conclusion": "cancelled",
                                                                       "url": "https://github.com/o/brain/actions/runs/110"}]})))
@@ -1302,7 +1332,7 @@ check(r["id"] == "A1" and r["check_failed"] is True and row("ALI", 102)["check_f
 fail114 = mutate(114, ci("FAILURE"))
 check(row("BOB", 114, fail114)["check_failed"] is True and row("ALI", 114, fail114)["check_failed"] is True,
       "a reviewer's and an owner's row of a failed pull request carry it too")
-check(row("ALI", 121)["check_failed"] is None and "check not checked" in row("ALI", 121)["notes"],
+check(row("ALI", 121)["check_failed"] is None and "check result not read" in row("ALI", 121)["notes"],
       "a check that was not read gives check_failed null, not false")
 draft_fail = mutate(113, ci("FAILURE"))
 check(page("BOB", draft_fail)["drafts"][0]["check_failed"] is True, "a draft with a failed check carries it")
@@ -1343,13 +1373,93 @@ check([x["link"] for x in src("BOB", GOOD)[0]["rows"] if x["link"]] == ["https:/
       "rows from other tools keep their own links (any https host)")
 
 # rows from other tools: none of the new keys, even when the file sends them or uses a km rule id
-sent = variant(rows=[{**GOOD["rows"][1], "id": "A2", "kind": "fix_ci", "action": "Do it", "check_failed": True}])
+sent = variant(rows=[{**GOOD["rows"][1], "id": "A2", "kind": "fix_ci", "action": "Do it", "check_failed": True, "detail": "<b>x</b>"}])
 got = src("BOB", sent)[0]
-check(got["state"] == "ok" and len(got["rows"]) == 1 and not {"kind", "action", "check_failed"} & got["rows"][0].keys()
+check(got["state"] == "ok" and len(got["rows"]) == 1 and not {"kind", "action", "check_failed", "detail"} & got["rows"][0].keys()
       and got["rows"][0]["origin"] == "source:tracker" and got["rows"][0]["id"] == "A2",
-      f"a rows file's kind, action and check_failed are dropped, and its id A2 is no km rule ({sorted(got['rows'][0])})")
+      f"a rows file's kind, action, check_failed and detail are dropped, and its id A2 is no km rule ({sorted(got['rows'][0])})")
 check(all(not {"kind", "action", "check_failed"} & r.keys() for v in sorted(set(PEOPLE.values())) for x in src(v, GOOD) for r in x["rows"]),
       "no row from another tool carries a machine field")
+
+# detail: the reason or the exception beside a row's todo, only where there is one, never an empty string
+ALWAYS = {"A2", "A4", "A5", "A7", "M1", "M3"}      # every variant carries one
+NEVER = {"A8", "R1", "R2", "R3", "W1", "W3", "W4", "W5", "D2", "D3", "D4", "D5"}
+ROWS = [(v, r) for x in (SNAP, ment) for v in sorted(set(PEOPLE.values())) for r in km_rows(page(v, x))] + \
+       [("alice", r) for r in km_rows(d.build(SNAP, "alice", {}, ["alice"], own_pages=False, maintainer_logins=True))]
+
+
+def where(v, r):
+    return f"{v} {r['id']} {r.get('number') or r.get('path')}"
+
+
+check(all("detail" not in r or (isinstance(r["detail"], str) and r["detail"].strip()) for _, r in ROWS),
+      "detail: absent or a sentence, never an empty string or null")
+check(all("detail" in r for _, r in ROWS if r["id"] in ALWAYS), f"detail on every {sorted(ALWAYS)} row "
+      f"({[where(v, r) for v, r in ROWS if r['id'] in ALWAYS and 'detail' not in r]})")
+check(not any("detail" in r for _, r in ROWS if r["id"] in NEVER), f"no detail on {sorted(NEVER)} rows "
+      f"({[where(v, r) for v, r in ROWS if r['id'] in NEVER and 'detail' in r]})")
+for v, r in ROWS:
+    if r["id"] in ALWAYS | NEVER:
+        continue
+    want = {"A1": "changed on both sides" in r["line"],       # which files conflict, where that was read
+            "A3": "review comment" in r["line"],                # an open thread /km pr replies to
+            "A6": r.get("number") == 106 and v == "alice",      # owners of the changed pages besides the author
+            "A9": r.get("number") == 119,                       # the control file
+            "M2": r.get("number") == 119,                       # the control file
+            "W2": r.get("number") == 126,                       # a label that does not count here
+            "D1": True}[r["id"]]                                # the fixture's overdue pages need a person
+    check(("detail" in r) == want, f"detail on {where(v, r)}: {'yes' if want else 'no'} ({r.get('detail')})")
+w2 = row("ALI", 111, mutate(111, lambda p, s, n: p.update(baseRefName="other")))
+OTHER_BASE = ("Change the base to the default branch, or merge the base pull request first. "
+              "Then push again so the check runs against the default branch.",
+              "No maintainer sees a pull request on another base as ready to merge.")
+check((w2["id"], w2["line"], w2["todo"], w2.get("detail")) == ("W2", "Ready, but its base is not the default branch", *OTHER_BASE),
+      f"W2: a counted label on another base says so in the line and gives the author a step ({w2['line']})")
+own_other = row("DAV", 111, mutate(111, lambda p, s, n: (p.update(baseRefName="other"), p["author"].update(login="dave"))))
+check((own_other["id"], own_other["line"], own_other["todo"]) == ("W2", "Ready, but its base is not the default branch", OTHER_BASE[0])
+      and "waits for a maintainer" not in own_other["line"], "... the same for the maintainer's own pull request, which no row tells to wait on a maintainer")
+w2 = row("ALI", 126, mutate(126, lambda p, s, n: p.update(baseRefName="other")))
+check((w2["id"], w2["line"], w2["todo"], w2.get("detail")) == ("W2", "Labelled ready, but its base is not the default branch", *OTHER_BASE),
+      "W2: on another base a label that does not count says the same, not that a maintainer runs km ready")
+check(all("detail" not in x for v in sorted(set(PEOPLE.values())) for x in page(v, mutate(113, ci("FAILURE")))["drafts"]),
+      "a draft carries no detail")
+check(all("detail" not in r for v in sorted(set(PEOPLE.values())) for x in src(v, GOOD) for r in x["rows"]), "no row from another tool carries a detail")
+
+# D1: Claude may re-review and sign off only a page at level ai
+overdue = lambda level: next(r for r in page("BOB", mutate(101, lambda p, s, n: s["pages"][0].update(signoff=level)))["pages"] if r["id"] == "D1")
+ai_row, human_row = overdue("ai"), overdue("human")
+check("ask Claude" in ai_row["todo"] and "detail" not in ai_row and "Claude" not in human_row["todo"]
+      and "a colleague" in human_row["todo"] and "Claude may not" in human_row["detail"] and ai_row["todo"] != human_row["todo"],
+      f"D1: level ai asks Claude, level human a colleague ({ai_row['todo']} / {human_row['todo']})")
+check("Claude" not in overdue(None)["todo"], "D1: a level other than ai asks a colleague")
+
+# M2: the approval text asks for a review of every changed file and says what approving does, never for a safety verdict
+m2 = [r for _, r in ROWS if r["id"] == "M2"] + [row("DAV", 112, mutate(112, lambda p, s, n: p["author"].update(login="dave")))]
+check(len(m2) >= 4 and all(r["todo"].startswith("Review all changed files. If anything is unclear, stop and ask another maintainer. If not, ")
+                           and r["todo"].endswith("That may run code from this pull request.") for r in m2),
+      f"M2: review all changed files, ask if unsure, and approving runs the pull request's code ({sorted({r['todo'] for r in m2})})")
+check(not any(w in (r["line"] + r["todo"] + (r.get("detail") or "")).lower() for r in m2
+              for w in ("harmless", "is safe", "are safe", "safe to", "make sure", "check it is", "outside")),
+      "M2: no request for a safety verdict, and no word on whose change it is")
+check('If not, press "Approve and run".' in row("DAV", 112)["todo"] and "Approve and run" not in row("DAV", 119)["todo"]
+      and "If not, start the check: close and reopen the pull request." in row("DAV", 119)["todo"],
+      "M2: only a waiting run has an Approve and run button; without a run, it says how to start the check")
+two_ctl = mutate(119, lambda p, s, n: s["files"][n].extend({"filename": f"scripts/s{i}.sh", "previous_filename": None, "status": "added",
+                                                              "sha": "f" * 40} for i in range(6)))
+check(row("DAV", 119, two_ctl)["detail"].startswith("It changes control files: .github/workflows/x.yml, scripts/s0.sh, scripts/s1.sh, scripts/s2.sh, "
+                                                    "scripts/s3.sh, and 2 more.")
+      and row("ALI", 119, two_ctl)["detail"].startswith("It changes control files: .github/workflows/x.yml, scripts/s0.sh,")
+      and "and 2 more." in row("ALI", 119, two_ctl)["detail"], "M2 and A9 name the control files, at most five, and count the rest")
+
+# km's page shows the detail below the todo, escaped
+evil_name = '.github/<img src=x onerror=alert(1)>&"q\'.yml'
+hostile = mutate(119, lambda p, s, n: s["files"][n].insert(0, {"filename": evil_name, "previous_filename": None, "status": "added", "sha": "f" * 40}))
+r = row("DAV", 119, hostile)
+h = d.render(page("DAV", hostile), "brain")
+check(r["id"] == "M2" and evil_name in r["detail"] and "<img" not in h
+      and '<div class="detail">It changes control files: .github/&lt;img src=x onerror=alert(1)&gt;&amp;&quot;q&#x27;.yml, .github/workflows/x.yml.' in h,
+      f"km's page shows a hostile detail escaped, below the todo ({r.get('detail')})")
+check(h.count('<div class="detail">') == sum("detail" in x for x in km_rows(page("DAV", hostile))), "... one detail block per row that has one")
 
 # the command's JSON: the same shape as before, the new keys on every km row
 code, out, _ = cli(SNAP)
