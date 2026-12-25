@@ -1406,5 +1406,34 @@ for v, p in want["pages"].items():
           + ("" if got == p else f" (first difference in {next((g for g in p if got.get(g) != p[g]), '?')})"))
 check(now_golden["html_sha256"] == want["html_sha256"], "golden: the HTML of every page and the index is byte-identical")
 
+# --- shape: everything of the golden's pages but the words of km's rows (tests/fixtures/dashboard/shape.json) --
+# A change of wording re-records the golden; this one stays: on every row km builds, `line` and `todo`
+# are masked (an empty todo stays empty), `detail` is dropped and `also` and `notes` count only, while every other key and value
+# (kind, action, check_failed, link included) and all other rows, notes and pages compare in full.
+# Re-record only for a change that means to alter what a row asks for:  --write-shape
+SHAPE = Path(__file__).parent / "fixtures" / "dashboard" / "shape.json"
+WORDS = {"line", "todo", "detail", "also", "notes"}
+
+
+def shape_of(pages: dict) -> dict:
+    def mask(r: dict) -> dict:
+        if r.get("origin") != "km" or "id" not in r:     # a draft or another tool's row: as it is
+            return r
+        out = {k: v for k, v in r.items() if k not in WORDS}
+        out.update({k: "<text>" if r.get(k) else "" for k in ("line", "todo")}, also=len(r.get("also", [])), notes=len(r.get("notes", [])))
+        return out
+    return {v: {**p, **{g: [mask(r) for r in p[g]] for g in ("turn", "wait", "pages")}} for v, p in pages.items()}
+
+
+now_shape = shape_of(now_golden["pages"])
+if "--write-shape" in sys.argv:
+    SHAPE.write_text(json.dumps(now_shape, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+want_shape = json.loads(SHAPE.read_text(encoding="utf-8"))
+for v, p in want_shape.items():
+    got = now_shape.get(v)
+    check(got == p, f"shape: {v}'s page asks for the same steps as recorded, words aside"
+          + ("" if got == p else f" (first difference in {next((g for g in p if got.get(g) != p[g]), '?')})"))
+check(set(now_shape) == set(want_shape), "shape: the same pages as recorded")
+
 print(f"dashboard_check: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)
