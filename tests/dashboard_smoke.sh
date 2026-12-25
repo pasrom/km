@@ -123,8 +123,8 @@ grep -q "$n requests" "$T/out3/ALI.html" && ok "the footer counts every request 
 ! grep -qiE -- "--paginate|--method|-X |mutation" "$T/fake/calls" && ok "only reads, no --paginate" || no "a write or --paginate"
 out=$(cd "$T/brain" && PATH="$T/bin:$PATH" km dashboard --as ALI --json 2>/dev/null)
 kmpy -c 'import json, sys; r = json.loads(sys.stdin.read())["turn"][0]
-sys.exit(not (r["number"] == 110 and r["kind"] and r["action"] and r["check_failed"] is None))' <<< "$out" \
-  && ok "--json of a live run: the row carries kind, action and check_failed (null: the check was not read)" || { echo "$out"; no "machine fields of a live run"; }
+sys.exit(not (r["number"] == 110 and r["kind"] and r["action"] and r["link"].startswith("https://github.com/") and r["check_failed"] is None))' <<< "$out" \
+  && ok "--json of a live run: the row carries kind, action and check_failed (null: the check was not read), its link on github.com" || { echo "$out"; no "machine fields of a live run"; }
 for tz in AAA-14:14 BBB12:-12; do     # POSIX time zones UTC+14 and UTC-12: one of them is on another date than UTC at any hour
   h="${tz#*:}"; tz="${tz%%:*}"
   out=$(cd "$T/brain" && TZ="$tz" PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/out-tz" --save "$T/tz.json" 2>&1); code=$?
