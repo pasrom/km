@@ -1140,7 +1140,8 @@ SHAPES = [(("files", "101"), [1, "x", [1], [{"filename": 1}], [{"filename": "a",
           (("docs", "107", 0, "digest"), [1, []], "docs of #107 is not a list of docs"),
           (("mentions",), [[], "x"], "mentions is not dict"),
           (("mentions", "12"), [1, []], "mentions is not a map of pull request states"),
-          (("pages", 0, "open_mentions"), ["x", ["12"], [True]], "pages holds a page that is not one")]
+          (("pages", 0, "open_mentions"), ["x", ["12"], [True]], "pages holds a page that is not one"),
+          (("repo",), ["o/brain/../../evil/x", "brain", "o/b/c", "../x", "o/..", "./x", "o/b r", "o/b\n", "", "o/"], "repo is not owner/name")]
 for path, values, why in SHAPES:
     for v in values:
         s = copy.deepcopy(SNAP)
@@ -1220,7 +1221,7 @@ at_page = copy.deepcopy(SNAP)
 at_page["pages"][0]["owners"] = ["@zed"]
 check(not any(r["path"] == "plant/overdue.md" for r in d.build(at_page, "@zed", PEOPLE, [])["pages"]), "a page owned by @zed is no one's page")
 
-# --- machine fields: kind, action, check_failed --------------------------------------------------
+# --- machine fields: kind, action, check_failed, and the link guard --------------------------------
 import re  # noqa: E402
 
 SOURCE = Path(d.__file__).read_text(encoding="utf-8")
@@ -1305,6 +1306,41 @@ check(row("ALI", 121)["check_failed"] is None and "check not checked" in row("AL
       "a check that was not read gives check_failed null, not false")
 draft_fail = mutate(113, ci("FAILURE"))
 check(page("BOB", draft_fail)["drafts"][0]["check_failed"] is True, "a draft with a failed check carries it")
+
+# the link guard: km's rows link to https://github.com/ only, else the pull request's URL from repo and number
+GOOD_LINKS = ("https://github.com/o/brain/pull/1", "https://github.com/o/brain/actions/runs/1/job/2",
+              "https://github.com/o/brain/blob/main/plant/a%20b.md", "https://github.com/o/brain/pull/1#discussion_r1")
+BAD_LINKS = ("http://github.com/o/brain/pull/1", "javascript:alert(1)", "https://evil.example/o/brain/pull/1",
+             "https://github.com.evil.example/o/brain", "https://user:pw@github.com/o/brain", "https://github.com@evil.example/x",
+             "https://github.com/o/brain/pull/1 x", " https://github.com/o/brain", "https://github.com/o/brain\n",
+             "https://github.com/o/b\x00", "https://github.com/o/b\"onclick=x", "https://github.com/o/b<x>", "https://github.com/o/b\\x",
+             "https://github.com/", "HTTPS://github.com/o/brain", "https://github.com/o/b\u202ex", "https://GITHUB.com/o/brain", "", None, 7)
+check(all(d.safe_link(x) == x for x in GOOD_LINKS), "the guard keeps github.com links")
+for x in BAD_LINKS:
+    check(d.safe_link(x) is None, f"the guard refuses {x!r}")
+
+
+evil = "javascript:alert(1)"
+r = row("ALI", 102, mutate(102, lambda p, s, n: p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0].update(detailsUrl=evil)))
+check(r["link"] == "https://github.com/o/brain/pull/102" and r["action"] == "Open the pull request", f"A2: a hostile detailsUrl gives the pull request ({r['link']})")
+r = row("BOB", 108, mutate(108, lambda p, s, n: p.update(url="https://evil.example/o/brain/pull/108")))
+check(r["link"] == "https://github.com/o/brain/pull/108", f"R1: a hostile pull request url gives the one built from repo and number ({r['link']})")
+r = row("ALI", 103, mutate(103, lambda p, s, n: p["reviewThreads"]["nodes"][0]["first"]["nodes"][0].update(url="https://github.com.evil.example/x")))
+check(r["id"] == "A3" and r["link"] == "https://github.com/o/brain/pull/103", f"A3: a hostile thread url gives the pull request ({r['link']})")
+s = copy.deepcopy(SNAP)
+s["runs"]["119"] = [{"name": "ci", "status": "completed", "conclusion": "action_required", "event": "pull_request", "url": "http://github.com/o/brain/actions/runs/119"}]
+r = row("DAV", 119, s)
+check(r["id"] == "M2" and r["link"] == "https://github.com/o/brain/pull/119", f"M2: a run url over http gives the pull request ({r['link']})")
+s = copy.deepcopy(SNAP)
+s["repo"] = "o/br ain"
+for p in s["prs"]:
+    p["url"] = "https://evil.example/" + str(p["number"])
+p_ali, p_bob = page("ALI", s), page("BOB", s)
+check(all(r["link"] is None and r["action"] is None for r in km_rows(p_ali) + km_rows(p_bob) if r["id"] not in ("A2", "A3", "A4", "R2"))     # their links come from the check, thread or comment
+      and all(x["link"] is None for x in p_bob["drafts"]), "a hostile repo and url: no link and no label where the link is built from them")
+check('href="https://evil' not in d.render(p_ali, "brain") + d.render(p_bob, "brain"), "... and km's page links nowhere else")
+check([x["link"] for x in src("BOB", GOOD)[0]["rows"] if x["link"]] == ["https://tracker.example/browse/ABC-1"],
+      "rows from other tools keep their own links (any https host)")
 
 # rows from other tools: none of the new keys, even when the file sends them or uses a km rule id
 sent = variant(rows=[{**GOOD["rows"][1], "id": "A2", "kind": "fix_ci", "action": "Do it", "check_failed": True}])

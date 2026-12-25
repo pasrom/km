@@ -61,9 +61,13 @@ variant, KIND_OF; the prefixes `wait_` and `page_` are stable families a reader 
 the label of the row's one button by where `link` goes (at most four words, null without a link), and
 `check_failed`, whether a failed ci check was read on the head, whichever rule leads the row (false does
 not mean passed: the check may be running, waiting, cancelled or without a result; null where the check
-was not read, and on a page row). A draft carries `check_failed` and no kind. Rows from other tools
-carry none of these. The JSON has no version number: a reader detects a key by its presence and takes
-an unknown kind as a generic step.
+was not read, and on a page row). A draft carries `check_failed` and no kind. The `link` of every row
+km builds, drafts included, is a https://github.com/ URL or null: one a snapshot gives otherwise (or not
+at all) is replaced by the pull request's URL built from the repository and the number. That is a
+host-only guarantee: the link goes to some page on github.com, not necessarily this repository's, since
+with --snapshot the repository and the number come from the same file (snapshot_problem checks only
+that the repository is owner/name). Rows from other tools carry none of these. The JSON has no version
+number: a reader detects a key by its presence and takes an unknown kind as a generic step.
 
 Rows from other tools (km.dashboard_rows): the `*.json` files in km-dashboard-rows/ in the git directory
 (on a live run) and each `--rows FILE`, kept in the snapshot; none where the CI environment variable is
@@ -1027,8 +1031,22 @@ def sig(sid: str, line: str, todo: str, link: str, kind: str) -> dict:
     return {"id": sid, "line": line, "todo": todo, "link": link, "kind": kind_of(sid, kind)}
 
 
+# A link km builds goes to github.com, the only host github_repo() accepts: https, that host, then only
+# the characters of a URL (RFC 3986, no quote, backslash, space or control character). One from a
+# snapshot that is not (a crafted --snapshot file) is replaced by the pull request's URL built from the
+# repository and the number, or dropped where that fails as well. A host-only guarantee: with --snapshot
+# the repository and the number come from the same file, so the link may be any page on github.com. Rows from other tools keep their own
+# rule (km.dashboard_rows: any https link).
+SAFE_LINK = re.compile(r"https://github\.com/[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]{1,2000}")
+
+
+def safe_link(*links: str | None) -> str | None:
+    """The first of LINKS that SAFE_LINK takes whole, else None."""
+    return next((x for x in links if isinstance(x, str) and SAFE_LINK.fullmatch(x)), None)
+
+
 def action_for(link: str | None) -> str | None:
-    """The label of a row's one button, by where its link goes; None without a link."""
+    """The label of a row's one button, by where its (safe) link goes; None without a link."""
     if not link:
         return None
     path, _, fragment = link[len("https://github.com/"):].partition("#")
@@ -1074,11 +1092,17 @@ def pr_rows(f: dict, v: str, maintainer: bool, now: dt.datetime) -> dict | None:
         notes.append("conflict kind not checked")
     if READY in f["labels"] and not f["ready_counts"]:
         notes.append("km:ready not set by another person: `km ready` decides")
-    link = first["link"]
+    link = safe_link(first["link"], pr_link(f))
     return {"origin": "km", "group": group, "id": first["id"], "number": f["number"], "title": f["title"], "author": f["author"],
             "yours": f["author"] == v, "line": first["line"], "todo": first["todo"], "link": link,
             "age_days": days(now, f["created"]), "also": [x["line"] for x in m[1:4]], "notes": notes,
             "kind": first["kind"], "action": action_for(link), "check_failed": None if f["ci"] == NOT_CHECKED else f["ci"] == "fail"}
+
+
+def pr_link(f: dict) -> str:
+    """The pull request's URL from the repository and the number, not from the snapshot's url (on a live
+    run both are GitHub's; with --snapshot they come from the same file: still a page on github.com)."""
+    return f"https://github.com/{f['repo']}/pull/{f['number']}"
 
 
 def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str, mentions: dict | None = None) -> list[dict]:
@@ -1090,7 +1114,7 @@ def page_rows(pages: list[dict], v: str, today: dt.date, repo: str, branch: str,
         if v not in persons(p.get("owners")):
             continue
         due = dt.date.fromisoformat(p["review_by"]) if p.get("review_by") else None
-        link = f"https://github.com/{repo}/blob/{urllib.parse.quote(branch)}/{urllib.parse.quote(p['path'])}"
+        link = safe_link(f"https://github.com/{repo}/blob/{urllib.parse.quote(branch)}/{urllib.parse.quote(p['path'])}")
         base = {"origin": "km", "group": "pages", "path": p["path"], "title": p.get("title", ""), "link": link, "ticket": p.get("ticket") or "",
                 "action": action_for(link), "check_failed": None}
         if p.get("status") == SERVED_STATUS and due and due < today:
@@ -1126,6 +1150,7 @@ def run_day(snap: dict, now: dt.datetime) -> dt.date:
         return now.astimezone().date()
 
 
+REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")     # a snapshot's repo: owner/name, nothing more
 SNAPSHOT_TYPES = {"repo": str, "now": str, "default_branch": str, "prs": list, "files": dict, "docs": dict, "runs": dict,
                   "overlap": dict, "notes": list, "requests": int}
 SNAPSHOT_OPTIONAL = {"sources": list, "maintainers": list, "maintainers_kind": str, "viewer_login": str, "pages": list,
@@ -1144,6 +1169,8 @@ def snapshot_problem(snap) -> str:
     for k, want in SNAPSHOT_OPTIONAL.items():
         if snap.get(k) is not None and not isinstance(snap[k], want):
             return f"{k} is not {want.__name__}"
+    if not REPO_RE.fullmatch(snap["repo"]) or any(x in (".", "..") for x in snap["repo"].split("/")):
+        return "repo is not owner/name"
     if t(snap["now"]) is None or t(snap["now"]).tzinfo is None:
         return "now is not a time"
     if snap.get("maintainers_kind") not in (None, "initials", "logins"):
@@ -1258,7 +1285,7 @@ def build(snap: dict, viewer: str, people: dict, maintainers: list[str], own_pag
     for f in facts_all:
         if f["draft"] and f["author"] == me:
             chips = (["conflict"] if f["conflict"] else []) + (["check failed"] if f["ci"] == "fail" else [])
-            drafts.append({"origin": "km", "number": f["number"], "title": f["title"], "link": f["url"],
+            drafts.append({"origin": "km", "number": f["number"], "title": f["title"], "link": safe_link(f["url"], pr_link(f)),
                            "age_days": days(now, f["created"]), "also": chips, "check_failed": None if f["ci"] == NOT_CHECKED else f["ci"] == "fail"})
     pages = page_rows(snap.get("pages") or [], viewer, run_day(snap, now), snap["repo"], snap["default_branch"],
                       snap.get("mentions")) if own_pages else []
