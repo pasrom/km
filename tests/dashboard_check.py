@@ -1220,5 +1220,44 @@ at_page = copy.deepcopy(SNAP)
 at_page["pages"][0]["owners"] = ["@zed"]
 check(not any(r["path"] == "plant/overdue.md" for r in d.build(at_page, "@zed", PEOPLE, [])["pages"]), "a page owned by @zed is no one's page")
 
+# --- golden: the rows and the pages as recorded (tests/fixtures/dashboard/golden.json) -------------
+# Every key a row had when the golden was written, with its value, and the HTML byte for byte (by its
+# sha256): a change to either is a finding, not something to re-record. Keys added later and listed in
+# ADDED are left out of the comparison and of a re-recorded golden; any other new key fails it. Re-record only for a change that
+# means to alter the rows or the page:  python3 tests/dashboard_check.py --write-golden
+import hashlib  # noqa: E402
+
+GOLDEN = Path(__file__).parent / "fixtures" / "dashboard" / "golden.json"
+ADDED: set[str] = set()
+
+
+def golden_now() -> dict:
+    sha = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()
+    s = with_rows(GOOD)
+    tickets = d.Tickets("https://t.example/{key}", ["ABC"])
+    pages = {v: d.build(s, v, PEOPLE, s["maintainers"], known=KNOWN, tickets=tickets) for v in sorted(set(PEOPLE.values()))}
+    pages["alice (no map)"] = d.build(SNAP, "alice", {}, ["alice"], own_pages=False, maintainer_logins=True)
+    html = {v: sha(d.render(p, "brain")) for v, p in pages.items()}
+    html["index.html"] = sha(d.render_index([pages[v] for v in sorted(set(PEOPLE.values()))], "brain", s))
+    return {"pages": pages, "html_sha256": html}
+
+
+def without_added(x):
+    if isinstance(x, dict):
+        return {k: without_added(v) for k, v in x.items() if k not in ADDED}
+    return [without_added(v) for v in x] if isinstance(x, list) else x
+
+
+now_golden = json.loads(json.dumps(golden_now(), sort_keys=True))
+if "--write-golden" in sys.argv:
+    GOLDEN.write_text(json.dumps({"pages": without_added(now_golden["pages"]), "html_sha256": now_golden["html_sha256"]},
+                                 indent=1, sort_keys=True) + "\n", encoding="utf-8")
+want = json.loads(GOLDEN.read_text(encoding="utf-8"))
+for v, p in want["pages"].items():
+    got = without_added(now_golden["pages"].get(v))
+    check(got == p, f"golden: every recorded key and value of {v}'s page is unchanged"
+          + ("" if got == p else f" (first difference in {next((g for g in p if got.get(g) != p[g]), '?')})"))
+check(now_golden["html_sha256"] == want["html_sha256"], "golden: the HTML of every page and the index is byte-identical")
+
 print(f"dashboard_check: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)
