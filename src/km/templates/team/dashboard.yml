@@ -1,0 +1,271 @@
+# Shipped by km (`km init --team` or `km upgrade`); km upgrade replaces it while it is unchanged; once
+# changed it is owned by this repo.
+name: dashboard
+
+# Publishes `km dashboard --all --json` to the branch km-dashboard (one file, dashboard.json), for a
+# review page that reads it; the page is not part of this workflow. Two jobs: `build` runs km with a
+# read-only token, adds the check state of each open pull request's head (read with gh, outside km)
+# and uploads the JSON as an artifact; `publish` holds the only write token, runs no km and no code
+# from the checkout, and force-pushes one orphan commit, so the branch never grows a history.
+#
+# Setup: set the repository variable KM_DASHBOARD to 1 (Settings, Secrets and variables, Actions,
+# Variables). Unset or anything else, the workflow does nothing and starts no runner. The repository
+# variable KM_BOTS_OFF=1 stops it, like every km bot. It also needs a people map in schema.local.yaml
+# (`people:`, GitHub login -> initials) and km 1.28.0 or later pinned in ci.yml (the version the pin's
+# comment names, else the one src/km/__init__.py names at that commit); without either it publishes
+# nothing and says so in a notice. Without `maintainers:` in schema.local.yaml, the maintainers are the
+# logins in the repository variable KM_MAINTAINERS, which the build job hands to km.
+# Cost: the schedule asks for up to 52 runs a weekday, but GitHub often starts fewer, or later; plus one
+# run per push to main. A run is two jobs, 2 billed minutes at the measured durations (build about 30 s,
+# publish about 6 s, each job rounded up to a minute). Where GitHub has not yet computed the open pull
+# requests' merge states, as right after a merge, build waits 60 s once or twice: 3 or 4 billed minutes.
+# A state GitHub never computes costs every run both waits.
+# Anybody with write access can also write the branch km-dashboard, and a ruleset that covers every
+# branch blocks the force-push: exempt the branch, or leave it uncovered.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # asks for a run every 15 minutes, 06:07 to 18:52 UTC, Monday to Friday (GitHub's cron is UTC), an
+    # upper bound, since GitHub delays and drops scheduled runs: review and check states change without a
+    # push to main
+    - cron: '7-59/15 6-18 * * 1-5'
+  workflow_dispatch:
+
+# One queue: one run at a time, a newer run replaces a waiting one and never cancels a running one, so
+# runs publish in the order they read. Every run reads the whole state anew, so a replaced waiting run
+# loses nothing: the run that replaced it reads later and publishes. A run by hand on another branch
+# publishes nothing and gets a group of its own, so it never replaces a waiting run that would publish.
+# A scheduled run is always on the default branch.
+concurrency:
+  group: dashboard-${{ github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch && github.run_id || 'queue' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    # on, not stopped, and not a run by hand on another branch, which would publish nothing
+    if: >-
+      vars.KM_DASHBOARD == '1' && vars.KM_BOTS_OFF != '1'
+      && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch)
+    # the brain's runner (`runner:` in schema.local.yaml, else ubuntu-latest), written here by km
+    runs-on: <RUNNER>
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read               # workflow runs of a pull request without a ci check run
+      checks: read                # check runs, for km and for the check summary
+      statuses: read              # commit statuses, for km and for the check summary
+    outputs:
+      go: ${{ steps.ready.outputs.go }}
+      default: ${{ steps.pin.outputs.default }}
+    steps:
+      # GitHub's runner image has gh, jq and yq; a self-hosted runner (schema.local.yaml's runner) may not. A missing one is
+      # fetched, pinned by version and sha256, into this job's temp folder; the same step in every km workflow
+      - name: the tools this job runs, where the runner lacks them
+        if: runner.environment != 'github-hosted'
+        env:
+          TOOLS: gh jq
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/km-tools"; mkdir -p "$bin"; echo "$bin" >> "$GITHUB_PATH"
+          case "$(uname -s)-$(uname -m)" in Linux-x86_64) arch=amd64;; Linux-aarch64|Linux-arm64) arch=arm64;; *) arch=;; esac
+          for tool in $TOOLS; do
+            if [ "$tool" = yq ]; then   # mikefarah's yq v4: Ubuntu's yq package is another program
+              yq --version 2>/dev/null | grep -q 'mikefarah/yq.* v4\.' && continue
+            else
+              command -v "$tool" >/dev/null && continue
+            fi
+            gh=https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux
+            jq=https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux
+            yq=https://github.com/mikefarah/yq/releases/download/v4.54.1/yq_linux
+            case "$tool-$arch" in
+              gh-amd64) url="${gh}_amd64.tar.gz" sum=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d;;
+              gh-arm64) url="${gh}_arm64.tar.gz" sum=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63;;
+              jq-amd64) url="$jq-amd64" sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f;;
+              jq-arm64) url="$jq-arm64" sum=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309;;
+              yq-amd64) url="${yq}_amd64" sum=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f;;
+              yq-arm64) url="${yq}_arm64" sum=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b;;
+              *) echo "::error::$tool is missing and km pins no build of it for $(uname -s) $(uname -m): install it on the runner"; exit 1;;
+            esac
+            curl -fsSL --retry 3 -o "$bin/$tool.get" "$url"
+            echo "$sum  $bin/$tool.get" | sha256sum -c --quiet -
+            if [ "$tool" = gh ]; then tar -xzOf "$bin/gh.get" --wildcards '*/bin/gh' > "$bin/gh"; rm "$bin/gh.get"
+            else mv "$bin/$tool.get" "$bin/$tool"; fi
+            chmod +x "$bin/$tool"; echo "installed $tool from $url"
+          done
+      - name: the km the default branch's ci.yml pins
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        # the default branch read through the API: a scheduled run's event may not name it
+        run: |
+          set -euo pipefail
+          if ! DEFAULT="$(gh api "repos/$REPO" --jq '.default_branch // empty')" || [ -z "$DEFAULT" ]; then
+            echo "::notice::could not read the default branch: nothing published"; exit 0
+          fi
+          printf 'default=%s\n' "$DEFAULT" >> "$GITHUB_OUTPUT"
+          if ! tip="$(gh api "repos/$REPO/git/ref/heads/$DEFAULT" --jq .object.sha)" \
+              || ! ci="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/.github/workflows/ci.yml?ref=$tip")"; then
+            echo "::notice::could not read ci.yml on $DEFAULT: nothing published"; exit 0
+          fi
+          pins="$(grep -oE 'pasrom/km@[0-9a-f]{40}' <<<"$ci" | sort -u || true)"
+          if [ "$(grep -c . <<<"$pins" || true)" != 1 ]; then
+            echo "::notice::ci.yml on $DEFAULT does not pin exactly one km commit: nothing published"; exit 0
+          fi
+          sha="${pins#pasrom/km@}" need=1.28.0   # the first km with km dashboard
+          # its version: the pin's comment (`# vX.Y.Z`), else what src/km/__init__.py names at that commit
+          version="$(grep -m1 -oE "pasrom/km@${sha}[[:space:]]*#[[:space:]]*v?[0-9]+\.[0-9]+\.[0-9]+" <<<"$ci" \
+            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          if [ -z "$version" ]; then
+            version="$(gh api -H 'Accept: application/vnd.github.raw' "repos/pasrom/km/contents/src/km/__init__.py?ref=$sha" \
+              | sed -nE "s/^__version__[[:space:]]*=[[:space:]]*[\"']([0-9]+\.[0-9]+\.[0-9]+)[\"'].*/\1/p" | head -1)" || version=""
+          fi
+          if [ -z "$version" ] || [ "$(printf '%s\n%s\n' "$need" "$version" | sort -V | head -1)" != "$need" ]; then
+            echo "::notice::ci.yml on $DEFAULT pins km ${version:-of an unknown version} (${sha:0:7}); the dashboard needs km $need or later: nothing published"
+            exit 0
+          fi
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pin.outputs.sha != ''
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pin.outputs.sha != ''
+        with:
+          repository: pasrom/km
+          ref: ${{ steps.pin.outputs.sha }}
+          path: .km-action
+          persist-credentials: false
+      - uses: ./.km-action          # km's own action at that commit: installs the km CLI, as in ci
+        if: steps.pin.outputs.sha != ''
+      # km's own Python (its venv, with PyYAML) reads the people map, with the lib folder the km command
+      # sets for a runner whose Python needs it
+      - name: a people map
+        id: ready
+        if: steps.pin.outputs.sha != ''
+        run: |
+          eval "$(grep -m1 '^export LD_LIBRARY_PATH=' "$RUNNER_TEMP/km-bin/km" || true)"
+          if "$RUNNER_TEMP/km-venv/bin/python" -I -c 'import sys, yaml; sys.exit(0 if (yaml.safe_load(open("schema.local.yaml", encoding="utf-8")) or {}).get("people") else 1)'; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::schema.local.yaml has no people map (people:): nothing published"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: km dashboard --all --json
+        if: steps.ready.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # GITHUB_TOKEN cannot read repository variables: the workflow hands KM_MAINTAINERS to km
+          KM_MAINTAINERS: ${{ vars.KM_MAINTAINERS }}
+        # --all: an Actions token cannot ask `gh api user` who it is, so one page per person in people:
+        # --wait-mergeable: a merge resets the merge states and nothing runs again once GitHub has computed
+        # them, so km waits for them (at most twice 60 s) before it reads; a state still unknown is a note
+        run: km dashboard --all --json --wait-mergeable --repo "$GITHUB_REPOSITORY" > pages.json
+      # Outside km: per open pull request, its head's check runs (the latest per name) and commit
+      # statuses (the latest per context), counted. At most 100 pull requests, two reads each.
+      - name: check state per open pull request
+        if: steps.ready.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          r="repos/$GITHUB_REPOSITORY"
+          echo '{}' > checks.json
+          gh api "$r/pulls?state=open&per_page=100" --jq '.[] | "\(.number) \(.head.sha)"' </dev/null > heads.txt
+          while read -r n sha; do
+            runs=$(gh api "$r/commits/$sha/check-runs?per_page=100&filter=latest" --jq '[.check_runs[] | {name, status, conclusion}]' </dev/null 2>/dev/null || echo null)
+            stats=$(gh api "$r/commits/$sha/status?per_page=100" --jq '[.statuses[] | {name: .context, state}]' </dev/null 2>/dev/null || echo null)
+            at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            jq --arg n "$n" --arg sha "$sha" --arg at "$at" --argjson runs "$runs" --argjson stats "$stats" '
+              def bad: ["failure","timed_out","startup_failure","action_required","error"];
+              ($runs // []) as $c | ($stats // []) as $s |
+              .[$n] = {head_sha: $sha, read_at: $at, complete: ($runs != null and $stats != null),
+                passed:  (([$c[] | select(.conclusion == "success")] | length) + ([$s[] | select(.state == "success")] | length)),
+                failed:  (([$c[] | select(.conclusion as $x | bad | index($x))] | length) + ([$s[] | select(.state == "failure" or .state == "error")] | length)),
+                running: (([$c[] | select(.status != "completed")] | length) + ([$s[] | select(.state == "pending")] | length)),
+                other:   (([$c[] | select(.status == "completed" and .conclusion != "success" and (.conclusion as $x | bad | index($x) | not))] | length)),
+                failing: (([$c[] | select(.conclusion as $x | bad | index($x)) | .name] + [$s[] | select(.state == "failure" or .state == "error") | .name])[:10])}
+            ' checks.json > checks.tmp && mv checks.tmp checks.json
+          done < heads.txt
+          echo "$(jq length checks.json) pull requests read"
+      - name: wrap with the people map, the check state and the time of the data
+        if: steps.ready.outputs.go == 'true'
+        env:
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          eval "$(grep -m1 '^export LD_LIBRARY_PATH=' "$RUNNER_TEMP/km-bin/km" || true)"
+          "$RUNNER_TEMP/km-venv/bin/python" -I - <<'PY'
+          import datetime, json, os, subprocess, yaml
+          pages = json.load(open("pages.json", encoding="utf-8"))
+          checks = json.load(open("checks.json", encoding="utf-8"))
+          schema = yaml.safe_load(open("schema.local.yaml", encoding="utf-8")) or {}
+          people = {str(k): str(v) for k, v in (schema.get("people") or {}).items()}
+          ver = subprocess.run(["km", "--version"], capture_output=True, text=True).stdout.strip()
+          out = {"km_dashboard_json": 1, "repo": os.environ["GITHUB_REPOSITORY"], "commit": os.environ["SHA"],
+                 "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                 "trigger": os.environ["EVENT"], "km_version": ver, "people": people, "pages": pages, "checks": checks}
+          json.dump(out, open("dashboard.json", "w", encoding="utf-8"), indent=1, sort_keys=True)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.ready.outputs.go == 'true'
+        with:
+          name: dashboard-json
+          path: dashboard.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    # as build, and only for the default branch, as build read it through the API
+    if: >-
+      needs.build.outputs.go == 'true' && vars.KM_DASHBOARD == '1' && vars.KM_BOTS_OFF != '1'
+      && github.ref_name == needs.build.outputs.default
+    runs-on: <RUNNER>
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # a fresh folder under the runner's temp folder, never the workspace a self-hosted runner reuses
+      - name: a fresh folder
+        id: dir
+        run: echo "dir=$(mktemp -d "$RUNNER_TEMP/dashboard.XXXXXX")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dashboard-json
+          path: ${{ steps.dir.outputs.dir }}/in
+      - name: check the file
+        env:
+          DIR: ${{ steps.dir.outputs.dir }}
+        run: |
+          size=$(wc -c < "$DIR/in/dashboard.json")
+          [ "$size" -le 1000000 ] || { echo "::error::dashboard.json is $size bytes, over 1 MB: the page would freeze at the last write"; exit 1; }
+          python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("km_dashboard_json")==1 and isinstance(d.get("pages"),list) and isinstance(d.get("checks"),dict) else 1)' "$DIR/in/dashboard.json"
+      # git from an empty template, without hooks and without the runner's global or system git config;
+      # the token goes to git through the environment, for github.com only, never on a command line
+      - name: force-push one orphan commit to km-dashboard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          DIR: ${{ steps.dir.outputs.dir }}
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+        run: |
+          set -euo pipefail
+          out="$DIR/out"
+          git init -q --template= "$out"
+          mv "$DIR/in/dashboard.json" "$out/"
+          g(){ git -C "$out" -c core.hooksPath=/dev/null "$@"; }
+          g checkout -q --orphan km-dashboard
+          g add dashboard.json
+          g -c user.name=brain-ci -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -q -m "chore(dashboard): km dashboard --all --json at ${SHA:0:8}"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git -C "$out" -c core.hooksPath=/dev/null push -q --force "https://github.com/$GITHUB_REPOSITORY.git" HEAD:refs/heads/km-dashboard
