@@ -753,7 +753,10 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     prepared = any(lb.startswith("km:") for lb in labels) and bool(head) and last_reviewed(body) == head.lower()
     ready_counts, ready_why = label_counts(pr, labels)
     failed = next((c.get("detailsUrl") for c in ci_checks(pr) if c.get("conclusion") in FAILED), None)
-    run_url = next((r.get("url") for r in snap["runs"].get(n) or [] if r.get("name") == CI_WORKFLOW), None)
+    # the ci run that waits for a maintainer's approval, the one "Approve and run" is pressed on; a finished
+    # run is no link for a step (a run left unapproved was seen to end 30 days later as a failure without jobs)
+    run_url = next((r.get("url") for r in snap["runs"].get(n) or [] if r.get("name") == CI_WORKFLOW
+                    and "action_required" in (r.get("conclusion") or "", r.get("status") or "")), None)
     owners = sorted({o for d in live_docs for o in persons(d.get("owners"))})
     return {"number": pr["number"], "title": str(pr.get("title") or ""), "url": str(pr.get("url") or ""), "repo": snap["repo"],
             "author": author, "draft": bool(pr.get("isDraft")), "created": pr.get("createdAt"),
@@ -1028,7 +1031,7 @@ def merge_matches(f: dict) -> list[dict]:
     if f["ci"] == "waiting" or (f["ci"] == "none" and f["ci_none_reason"] == "control-file"):
         # whose pull request it is, a fork or not, is not read here: the text says neither
         waiting = f["ci"] == "waiting"
-        m.append(sig("M2", "The check waits for your approval to run" if waiting else "No check result for this pull request",
+        m.append(sig("M2", "The check waits for your approval to run" if waiting else f"The {CI_WORKFLOW} check has no result",
                      "Review all changed files. If anything is unclear, stop and ask another maintainer. If not, "
                      + ('press "Approve and run".' if waiting else "start the check: close and reopen the pull request.")
                      + " That may run code from this pull request.",

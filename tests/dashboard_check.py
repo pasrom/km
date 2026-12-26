@@ -1319,6 +1319,22 @@ check(bob_pages["plant/in-review-ai.md"]["kind"] == "page_signoff" and bob_pages
 m112, m119 = row("DAV", 112), row("DAV", 119)
 check(m112["kind"] == "approve_ci" and m119["kind"] == "start_ci" and m112["action"] == "Open the check run" and m119["action"] == "Open the pull request",
       f"M2: a waiting run is approve_ci, a control file with no run start_ci; the label follows the link ({m112['kind']} {m112['action']}, {m119['kind']} {m119['action']})")
+# M2 start_ci: a finished ci run (as seen of a run left unapproved: a failure without jobs, so no ci check
+# is on the head) beside another workflow's passed check is no run to open: the row links the pull request
+expired = [{"name": "approve-fork-ci", "status": "completed", "conclusion": "success", "event": "pull_request_target",
+            "url": "https://github.com/o/brain/actions/runs/1191"},
+           {"name": "ci", "status": "completed", "conclusion": "failure", "event": "pull_request", "url": "https://github.com/o/brain/actions/runs/1190"}]
+r = row("DAV", 119, mutate(119, lambda p, s, n: s["runs"].update({n: expired})))
+check((r["id"], r["kind"], r["link"], r["action"]) == ("M2", "start_ci", "https://github.com/o/brain/pull/119", "Open the pull request"),
+      f"M2 start_ci: a finished ci run gives the pull request, not the run ({r['kind']} {r['link']} {r['action']})")
+check(r["line"] == "The ci check has no result" and r["line"] == row("DAV", 119)["line"],
+      f"M2 start_ci: the line names the check km waits on, the ci workflow's, whatever other check passed ({r['line']})")
+# M2 approve_ci: the run that waits for the approval, not the first ci run listed
+both = [{"name": "ci", "status": "completed", "conclusion": "failure", "event": "pull_request", "url": "https://github.com/o/brain/actions/runs/1120"},
+        {"name": "ci", "status": "completed", "conclusion": "action_required", "event": "pull_request", "url": "https://github.com/o/brain/actions/runs/112"}]
+r = row("DAV", 112, mutate(112, lambda p, s, n: s["runs"].update({n: both})))
+check((r["id"], r["kind"], r["link"], r["action"]) == ("M2", "approve_ci", "https://github.com/o/brain/actions/runs/112", "Open the check run"),
+      f"M2 approve_ci: the link is the run that waits for the approval ({r['kind']} {r['link']})")
 check(row("ALI", 102)["action"] == "Open the check run" and row("BOB", 108)["action"] == "Look at the changes"
       and row("ALI", 103)["action"] == "Open the comment" and row("ALI", 110)["action"] == "Open the checks", "the label follows where the link goes")
 check(d.action_for("https://github.com/o/brain/blob/main/actions/pull/files.md") == "Open the page"
