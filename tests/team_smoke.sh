@@ -512,7 +512,7 @@ def pins(paths):
 own = pins([f"{repo}/action.yml", *glob.glob(f"{repo}/.github/workflows/*.yml")])
 tpl = pins(glob.glob(f"{repo}/src/km/templates/team/*.yml"))
 # Actions only a template uses: no Dependabot here sees them; each brain's own Dependabot moves them.
-TEMPLATE_ONLY = {"actions/create-github-app-token"}
+TEMPLATE_ONLY = {"actions/create-github-app-token", "actions/download-artifact"}
 sys.exit(0 if all(shas == own[name] if name in own else name in TEMPLATE_ONLY for name, shas in tpl.items()) else 1)
 PY
 
@@ -1606,5 +1606,159 @@ out="$(KM_LOCAL=1 km validate --root "$D" "$D/d/nx-decision.md" "$D/d/nx-transcr
 out="$(KM_LOCAL=1 km validate --root "$D" "$D/d/nx-concept.md" 2>&1)"
 out_has "accepted requires 'review_by'" && ok "team brain: an accepted concept without review_by still fails" || no "team brain: concept needs review_by ($out)"
 rm -f "$D"/d/nx-*.md
+
+# --- dashboard: shipped, off until KM_DASHBOARD; km from ci.yml's pin; build reads, publish writes and runs no km ---
+DW=.github/workflows/dashboard.yml; DB="$F/dash"
+km init "$DB" --team --name D --desc d --initials DD --folder d=D >/dev/null
+{ cmp -s "$DB/$DW" "$RT/dashboard.yml" && ! grep -q "uses: pasrom/km@" "$DB/$DW"; } \
+  && ok "init --team writes dashboard.yml as shipped, with no km pin of its own (it installs the one ci.yml pins)" || no "init dashboard.yml ($(diff "$DB/$DW" "$RT/dashboard.yml" | head -5))"
+kmpy - "$DB/$DW" <<'PY' && ok "dashboard: push to main, every 15 minutes on weekdays, by hand; off until KM_DASHBOARD=1 and while KM_BOTS_OFF=1; one queue; a read-only km job and a publish job with the only write token and no km" || no "dashboard workflow shape"
+import re, sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+on, jobs = d[True], d["jobs"]
+need = lambda c, m: c or sys.exit(f"dashboard: {m}")
+need(set(on) == {"push", "schedule", "workflow_dispatch"} and on["push"] == {"branches": ["main"]}
+     and on["schedule"] == [{"cron": "7-59/15 6-18 * * 1-5"}], f"triggers {on}")
+need(d["permissions"] == {} and d["concurrency"]["cancel-in-progress"] is False and "env" not in d, "no token by default, no cancel, no throttle")
+need(set(jobs) == {"build", "publish"}, f"jobs {set(jobs)}")
+b, p = jobs["build"], jobs["publish"]
+gate = "vars.KM_DASHBOARD == '1' && vars.KM_BOTS_OFF != '1'"
+need(gate in b["if"] and gate in p["if"], f"both jobs gated ({b['if']}; {p['if']})")
+# the group and both conditions, evaluated as GitHub does (&&, || give an operand; a missing value is
+# null, here ""), for each kind of run
+def ev(expr, ctx):
+    expr = expr.strip().removeprefix("${{").removesuffix("}}")
+    py = re.sub(r"\b(?:github|vars|needs)(?:\.[A-Za-z_]+)+", lambda m: repr(ctx.get(m.group(0), "")), expr)
+    return eval(py.replace("&&", " and ").replace("||", " or ").replace("!=", "<>").replace("!", " not ").replace("<>", "!="))
+group = lambda c: "dashboard-" + str(ev(d["concurrency"]["group"].removeprefix("dashboard-"), c))
+on_ = {"vars.KM_DASHBOARD": "1"}
+push = on_ | {"github.event_name": "push", "github.ref_name": "main", "github.event.repository.default_branch": "main", "github.run_id": "11"}
+sched = on_ | {"github.event_name": "schedule", "github.ref_name": "main", "github.run_id": "12"}   # its event names no default branch
+here = on_ | {"github.event_name": "workflow_dispatch", "github.ref_name": "main", "github.event.repository.default_branch": "main", "github.run_id": "13"}
+off = here | {"github.ref_name": "topic", "github.run_id": "14"}
+need([group(c) for c in (push, sched, here, off)] == ["dashboard-queue"] * 3 + ["dashboard-14"], "one queue; a run by hand on another branch in a group of its own")
+need([bool(ev(b["if"], c)) for c in (push, sched, here, off)] == [True, True, True, False], "build: every run on the default branch, not a run by hand on another")
+need(not any(ev(b["if"], c | x) for c in (push, sched) for x in ({"vars.KM_DASHBOARD": ""}, {"vars.KM_DASHBOARD": "0"}, {"vars.KM_BOTS_OFF": "1"})), "build off until KM_DASHBOARD=1 and while KM_BOTS_OFF=1")
+built = {"needs.build.outputs.go": "true", "needs.build.outputs.default": "main"}
+need([bool(ev(p["if"], c | built)) for c in (push, sched, here, off)] == [True, True, True, False], "publish: the default branch as build read it, also on schedule")
+need(not any(ev(p["if"], sched | built | x) for x in ({"needs.build.outputs.go": "false"}, {"needs.build.outputs.default": ""}, {"vars.KM_BOTS_OFF": "1"})), "publish needs go and a default branch")
+need(set(b["permissions"].values()) == {"read"}, f"build reads only {b['permissions']}")
+need(p["permissions"] == {"contents": "write"} and p["needs"] == "build", f"publish {p['permissions']}")
+uses = lambda j: [s.get("uses", "").split("@")[0] for s in j["steps"]]
+runs = lambda j: "\n".join(s.get("run", "") for s in j["steps"])
+need("./.km-action" in uses(b) and not any(u.startswith("pasrom/km") for u in uses(b)), "km from ci.yml's pin, through km's action at that commit")
+need("./.km-action" not in uses(p) and "actions/checkout" not in uses(p), f"no km and no checkout in publish {uses(p)}")
+need(" km " not in f" {runs(p)} ".replace("\n", " ").replace("km-dashboard", "").replace("km dashboard --all --json at", ""), "publish runs no km")
+need("--orphan km-dashboard" in runs(p) and "push -q --force" in runs(p) and "HEAD:refs/heads/km-dashboard" in runs(p), "one orphan commit, force-pushed")
+need("sleep" not in runs(b) and "check-runs" in runs(b), "no wait outside km (--wait-mergeable is bounded there); the check summary read with gh")
+step = next(s for s in b["steps"] if s.get("run", "").startswith("km dashboard"))
+need(step["run"].startswith("km dashboard --all --json") and step["env"].get("KM_MAINTAINERS") == "${{ vars.KM_MAINTAINERS }}", "km dashboard --all --json, KM_MAINTAINERS handed over")
+need(" --wait-mergeable " in step["run"], "km waits for the merge states GitHub has not computed yet")
+push = p["steps"][-1]
+need(push["env"].get("GIT_CONFIG_GLOBAL") == "/dev/null" and push["env"].get("GIT_CONFIG_NOSYSTEM") == "1", "no global or system git config in the push step")
+PY
+km init "$F/dash-r" --team --name D --desc d --initials DD --folder d=D --runner my-runner >/dev/null
+[ "$(grep -c 'runs-on: my-runner$' "$F/dash-r/$DW")" = 2 ] && ok "init --runner puts both dashboard jobs on the brain's runner" || no "dashboard runner ($(grep runs-on "$F/dash-r/$DW"))"
+# km upgrade: adds it to a team brain without it, with the KM_DASHBOARD note; moves its runner on a label change;
+# replaces an earlier shipped version; leaves one the brain changed
+rm "$F/dash-r/$DW"; out="$(km upgrade --root "$F/dash-r" 2>&1)"
+{ [ "$(grep -c 'runs-on: my-runner$' "$F/dash-r/$DW")" = 2 ] && out_has "added $DW" && out_has "does nothing until the repository variable KM_DASHBOARD is 1"; } \
+  && ok "upgrade adds dashboard.yml to a team brain that lacks it, on its runner, saying it is off until KM_DASHBOARD=1" || no "upgrade adds dashboard ($out)"
+printf 'runner: other-runner\n' >> "$F/dash-r/schema.local.yaml"; sed -i.bak '/^runner: my-runner$/d' "$F/dash-r/schema.local.yaml"
+out="$(km upgrade --root "$F/dash-r" 2>&1)"
+{ [ "$(grep -c 'runs-on: other-runner$' "$F/dash-r/$DW")" = 2 ] && out_has "set the runner of $DW to other-runner"; } \
+  && ok "upgrade moves both dashboard jobs to a changed runner" || no "upgrade dashboard runner ($out; $(grep runs-on "$F/dash-r/$DW"))"
+printf '      - run: echo added-by-the-brain\n' >> "$F/dash-r/$DW"; cp "$F/dash-r/$DW" "$F/dash-own"
+out="$(km upgrade --root "$F/dash-r" 2>&1)"
+{ cmp -s "$F/dash-r/$DW" "$F/dash-own" && out_has "left $DW: the brain changed it"; } && ok "upgrade leaves a dashboard.yml the brain changed, with a note" || no "upgrade edited dashboard ($out)"
+rm -rf "$F/dash-r" "$F/dash-own"
+
+# the steps of the build job, run with a stand-in gh, km and km's Python
+step(){ kmpy -c 'import sys, yaml; print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["build"]["steps"] if s.get("id") == sys.argv[2] or s.get("name") == sys.argv[2]))' "$DB/$DW" "$1" > "$F/dash-$1.sh"; }
+step pin; step ready; step "check state per open pull request"
+DF="$F/dash-fake"; mkdir -p "$DF/bin" "$DF/rt/km-bin" "$DF/rt/km-venv/bin" "$DF/data"
+cat > "$DF/bin/gh" <<'GH'
+#!/usr/bin/env bash
+# gh api [-H HEADER] PATH [--jq EXPR]: the file for PATH in $DATA (its slashes as _), filtered as gh filters, else a failure
+[ "${2:-}" = -H ] && set -- "$1" "${@:4}"
+path="${2%%\?*}"; f="$DATA/$(printf '%s' "$path" | tr '/' '_')"; expr=
+[ "${3:-}" = --jq ] && expr="$4"
+if [ -f "$f.json" ]; then [ -n "$expr" ] && jq -r "$expr" < "$f.json" || cat "$f.json"
+elif [ -f "$f.raw" ]; then cat "$f.raw"
+else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+GH
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$PY" > "$DF/rt/km-venv/bin/python"
+printf '#!/usr/bin/env bash\necho km\n' > "$DF/rt/km-bin/km"; chmod +x "$DF/bin/gh" "$DF/rt/km-venv/bin/python" "$DF/rt/km-bin/km"
+dstep(){ rm -f "$DF/out"; ( cd "$DB" && PATH="$DF/bin:$PATH" DATA="$DF/data" RUNNER_TEMP="$DF/rt" GITHUB_OUTPUT="$DF/out" \
+  GITHUB_REPOSITORY=o/b REPO=o/b bash -e "$F/dash-$1.sh" 2>&1 ); }
+CI="$DF/data/repos_o_b_contents_.github_workflows_ci.yml.raw"; S1="$(printf 'a%.0s' {1..40})"
+printf '      - uses: pasrom/km@%s # v1.28.0\n' "$S1" > "$CI"
+printf '{"object":{"sha":"tip"}}' > "$DF/data/repos_o_b_git_ref_heads_trunk.json"
+out="$(dstep pin)"; { [ ! -s "$DF/out" ] && out_has "could not read the default branch: nothing published"; } \
+  && ok "dashboard: the default branch unread, nothing published, with a notice" || no "dashboard default branch unread ($out; $(cat "$DF/out" 2>/dev/null))"
+printf '{}' > "$DF/data/repos_o_b.json"
+out="$(dstep pin)"; { [ ! -s "$DF/out" ] && out_has "could not read the default branch: nothing published"; } \
+  && ok "dashboard: an answer without a default branch, nothing published, with a notice" || no "dashboard default branch empty ($out; $(cat "$DF/out" 2>/dev/null))"
+printf '{"default_branch":"trunk"}' > "$DF/data/repos_o_b.json"
+out="$(dstep pin)"; { grep -qx "default=trunk" "$DF/out" && grep -qx "sha=$S1" "$DF/out"; } \
+  && ok "dashboard: the default branch read through the API (not the event, which a schedule may lack), its ci.yml read there and handed to publish" || no "dashboard default branch ($out; $(cat "$DF/out" 2>/dev/null))"
+printf '{"default_branch":"main"}' > "$DF/data/repos_o_b.json"
+printf '{"object":{"sha":"tip"}}' > "$DF/data/repos_o_b_git_ref_heads_main.json"
+printf '      - uses: pasrom/km@%s # v1.27.1\n' "$S1" > "$CI"
+out="$(dstep pin)"; { ! grep -q "^sha=" "$DF/out" 2>/dev/null && out_has "pins km 1.27.1" && out_has "nothing published"; } && ok "dashboard: a ci.yml pin before 1.28.0 publishes nothing, with a notice" || no "dashboard old pin ($out)"
+printf '      - uses: pasrom/km@%s # v1.28.0\n' "$S1" > "$CI"
+out="$(dstep pin)"; grep -qx "sha=$S1" "$DF/out" && ok "dashboard: a ci.yml pin of 1.28.0 or later installs km at that commit" || no "dashboard pin ($out)"
+printf '      - uses: pasrom/km@%s # v1.28.0\n      - uses: pasrom/km@%s # v1.29.0\n' "$S1" "$(printf 'b%.0s' {1..40})" > "$CI"
+out="$(dstep pin)"; { ! grep -q "^sha=" "$DF/out" 2>/dev/null && out_has "does not pin exactly one km commit"; } && ok "dashboard: two km pins in ci.yml install nothing" || no "dashboard two pins ($out)"
+out="$(dstep ready)"; { grep -qx "go=false" "$DF/out" && out_has "no people map"; } && ok "dashboard: a brain without a people map publishes nothing, with a notice" || no "dashboard no people ($out)"
+cp "$DB/schema.local.yaml" "$F/dash-schema"; printf 'people:\n  alice: AA\n' >> "$DB/schema.local.yaml"
+out="$(dstep ready)"; grep -qx "go=true" "$DF/out" && ok "dashboard: with a people map it publishes" || no "dashboard ready ($out)"
+cp "$F/dash-schema" "$DB/schema.local.yaml"
+printf '[{"number":7,"head":{"sha":"s7"}},{"number":8,"head":{"sha":"s8"}}]' > "$DF/data/repos_o_b_pulls.json"
+printf '{"check_runs":[{"name":"validate","status":"completed","conclusion":"success"},{"name":"approve","status":"completed","conclusion":"action_required"},{"name":"lint","status":"in_progress","conclusion":null},{"name":"x","status":"completed","conclusion":"skipped"}]}' > "$DF/data/repos_o_b_commits_s7_check-runs.json"
+printf '{"statuses":[{"context":"ext","state":"failure"},{"context":"ok","state":"success"}]}' > "$DF/data/repos_o_b_commits_s7_status.json"
+out="$(dstep "check state per open pull request")"
+kmpy - "$DB/checks.json" <<'PY' && ok "dashboard: the check summary per pull request counts passed, failed, running and other, and is incomplete where a read failed" || no "dashboard checks ($out; $(cat "$DB/checks.json"))"
+import json, sys
+c = json.load(open(sys.argv[1]))
+s7, s8 = c["7"], c["8"]
+ok7 = (s7["head_sha"], s7["complete"], s7["passed"], s7["failed"], s7["running"], s7["other"], s7["failing"]) == ("s7", True, 2, 2, 1, 1, ["approve", "ext"])
+ok8 = (s8["complete"], s8["passed"], s8["failed"]) == (False, 0, 0)
+sys.exit(0 if ok7 and ok8 else 1)
+PY
+# the publish job's steps, with a git that logs each call and stands in for the push: the token reaches git
+# through the environment only and for github.com only, the repository is fresh under the runner's temp
+# folder, without hooks and without the runner's global or system git config; the file check refuses what is not one
+pstep(){ kmpy -c 'import sys, yaml; print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["publish"]["steps"] if s.get("name") == sys.argv[2]))' "$DB/$DW" "$1"; }
+penv(){ kmpy -c 'import sys, yaml, shlex; s = next(s for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["publish"]["steps"] if s.get("name") == sys.argv[2]); print(" ".join(f"{k}={shlex.quote(str(v))}" for k, v in s.get("env", {}).items() if not str(v).startswith("${{")))' "$DB/$DW" "$1"; }
+PB="$F/dash-pub"; mkdir -p "$PB/bin" "$PB/rt" "$PB/ws"; REALGIT="$(command -v git)"
+cat > "$PB/bin/git" <<GIT
+#!/usr/bin/env bash
+printf 'ARGV %s\n' "\$*" >> "$PB/log"
+printf 'CFG %s|%s\n' "\${GIT_CONFIG_GLOBAL:-}" "\${GIT_CONFIG_NOSYSTEM:-}" >> "$PB/log"
+case " \$* " in *" push "*) printf 'ENV %s|%s|%s\n' "\${GIT_CONFIG_COUNT:-}" "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_VALUE_0:-}" >> "$PB/log"; exit 0;; esac
+exec "$REALGIT" "\$@"
+GIT
+chmod +x "$PB/bin/git"
+pstep "a fresh folder" > "$PB/dir.sh"; pstep "check the file" > "$PB/check.sh"; pstep "force-push one orphan commit to km-dashboard" > "$PB/push.sh"
+PENV="$(penv "force-push one orphan commit to km-dashboard")"
+( cd "$PB/ws" && RUNNER_TEMP="$PB/rt" GITHUB_OUTPUT="$PB/out" bash -e "$PB/dir.sh" ); D="$(sed -n 's/^dir=//p' "$PB/out")"
+mkdir -p "$D/in"
+chk(){ printf '%s' "$1" > "$D/in/dashboard.json"; ( cd "$PB/ws" && DIR="$D" bash -e "$PB/check.sh" >/dev/null 2>&1 ); }
+chk '{"km_dashboard_json": 1, "pages": [], "checks": {}}' && ! chk '{"km_dashboard_json": 1, "pages": {}, "checks": {}}' && ! chk 'not json' \
+  && ! chk "{\"km_dashboard_json\": 1, \"pages\": [], \"checks\": {}, \"pad\": \"$(head -c 1000001 /dev/zero | tr '\0' x)\"}" \
+  && ok "dashboard publish: the file check takes a dashboard.json and refuses another shape, no JSON and over 1 MB" || no "dashboard publish file check"
+chk '{"km_dashboard_json": 1, "pages": [], "checks": {}}'
+out="$(cd "$PB/ws" && env $PENV PATH="$PB/bin:$PATH" DIR="$D" GH_TOKEN=tok-secret-123 SHA=0123456789abcdef GITHUB_REPOSITORY=o/b bash -e "$PB/push.sh" 2>&1)"; rc=$?
+auth="$(printf 'x-access-token:%s' tok-secret-123 | base64 | tr -d '\n')"
+{ [ "$rc" = 0 ] && case "$D" in "$PB/rt/"*) true;; *) false;; esac && [ -z "$(ls -A "$PB/ws")" ] \
+  && ! grep '^ARGV' "$PB/log" | grep -q "tok-secret-123\|$auth" && grep -qx "ENV 1|http.https://github.com/.extraheader|AUTHORIZATION: basic $auth" "$PB/log" \
+  && ! grep '^CFG' "$PB/log" | grep -vqx "CFG /dev/null|1" \
+  && grep -q "^ARGV init -q --template= $D/out" "$PB/log" && ! grep '^ARGV' "$PB/log" | grep -v "^ARGV init" | grep -vq "core.hooksPath=/dev/null" \
+  && grep -q "^ARGV -C $D/out -c core.hooksPath=/dev/null push -q --force https://github.com/o/b.git HEAD:refs/heads/km-dashboard" "$PB/log"; } \
+  && ok "dashboard publish: a fresh repository under the runner's temp folder, no hooks, no global or system git config, the token through the environment for github.com only, never on a command line" \
+  || no "dashboard publish ($rc: $out; $(cat "$PB/log"))"
+rm -rf "$PB"
+rm -rf "$DB" "$DF" "$F"/dash-*
 
 summary team-smoke || exit 1

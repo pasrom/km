@@ -10,8 +10,8 @@ its commit (see km.pins) and runs `km` from there. The release is this km's own,
               [--rule TEXT ...] [--profile SLUG] [--runner LABEL]
       A team brain: also the root and folder indexes, README, .gitignore, its workflows (ci,
       staleness, main-guard, approve-fork-ci, review-request-guide, automerge (off until KM_AUTOMERGE=1),
-      signoff with signoff-review (off until KM_SIGNOFF_APP_ID is set), bump-mounted-pins with its
-      script), a Dependabot
+      signoff with signoff-review (off until KM_SIGNOFF_APP_ID is set), dashboard (off until
+      KM_DASHBOARD=1), bump-mounted-pins with its script), a Dependabot
       config, and the pre-commit hooks that refuse a commit or push on main and regenerate the
       indexes (km-gen-index, when the pinned km has it). --runner sets `runner:` in
       schema.local.yaml, the runner every workflow job runs on (see km.runner). Refuses to run if any
@@ -57,6 +57,7 @@ TEAM = {
     "team/automerge.yml": ".github/workflows/automerge.yml",
     "team/signoff.yml": ".github/workflows/signoff.yml",
     "team/signoff-review.yml": ".github/workflows/signoff-review.yml",
+    "team/dashboard.yml": ".github/workflows/dashboard.yml",
     "team/dependabot.yml": ".github/dependabot.yml",
     "team/bump-mounted-pins.yml": ".github/workflows/bump-mounted-pins.yml",
     "team/bump-mounted-pins.py": ".github/scripts/bump-mounted-pins.py",

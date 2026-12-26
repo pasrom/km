@@ -9,6 +9,7 @@
 set -u
 source "$(dirname "$0")/lib.sh"
 unset CI    # set on a CI runner, where km dashboard reads no rows files; one case below sets it
+unset KM_MAINTAINERS   # a workflow passes it; one case below sets it
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 FIX="$REPO/tests/fixtures/dashboard/brain.json"
@@ -147,6 +148,64 @@ PY
 out=$(cd "$T/brain" && FAKE="$T/fake2" PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/out4" 2>&1); code=$?
 [ "$code" = 0 ] && [ "$(grep -c 'actions/runs' "$T/fake2/calls")" = 1 ] && grep -q "head_sha=$(printf '%040x' 110)" "$T/fake2/calls" \
   && ok "drafts use none of the workflow-run lookups" || { echo "$out"; no "drafts and run lookups ($code)"; }
+echo "== --wait-mergeable: merge states GitHub has not computed yet"
+# waited STATE... : km dashboard against a gh that gives pull request 110 the first STATE, and the next one after
+# each wait (`down`: the query for the states alone fails); its sleep only records. FLAGS: the options
+mkdir -p "$T/wbin" "$T/fake3"; cp "$T/fake/prs.json" "$T/fake3/"
+cat > "$T/wbin/gh" <<'GH'
+#!/usr/bin/env bash
+state="$(head -1 "$FAKE/states")"
+case "$*" in
+  "api user"*) echo user >> "$FAKE/asked"; echo alice;;
+  *mergeStates*) echo states >> "$FAKE/asked"; [ "$state" != down ] || exit 1
+    printf '{"data":{"repository":{"pullRequests":{"nodes":[{"number":109,"mergeable":"MERGEABLE"},{"number":110,"mergeable":"%s"}]}}}}' "$state";;
+  *pullRequests*) echo list >> "$FAKE/asked"; sed -E "s/\"mergeable\": \"[A-Z]+\"/\"mergeable\": \"$state\"/" "$FAKE/prs.json";;
+  *compare*) echo compare >> "$FAKE/asked"; exit 1;;
+  *) echo other >> "$FAKE/asked"; exit 1;;
+esac
+GH
+chmod +x "$T/wbin/gh"
+waited(){
+  rm -f "$T/fake3/asked"; printf '%s\n' "$@" > "$T/fake3/states"
+  out=$(cd "$T/brain" && FAKE="$T/fake3" PATH="$T/wbin:$PATH" kmpy - ${FLAGS---wait-mergeable} 2>&1 <<'PY'
+import contextlib, datetime as dt, io, json, os, sys, types
+from pathlib import Path
+from km import dashboard as d
+fake, slept, last, read_at = Path(os.environ["FAKE"]), [], [None], []
+def sleep(s):
+    slept.append(s)
+    states = (fake / "states").read_text().split()
+    (fake / "states").write_text("\n".join(states[1:] or states) + "\n")
+    last[0] = dt.datetime.now(dt.timezone.utc)
+d.time = types.SimpleNamespace(sleep=sleep)     # km dashboard's own: subprocess sleeps too
+collect = d.collect
+d.collect = lambda root, repo, now, *a: read_at.append(now) or collect(root, repo, now, *a)
+sys.argv = ["km dashboard", "--as", "ALI", "--json", *sys.argv[1:]]
+page = io.StringIO()
+with contextlib.redirect_stdout(page):
+    code = d.main()
+p, asked = json.loads(page.getvalue()), (fake / "asked").read_text().split()
+print(f"exit {code} slept {'+'.join(map(str, slept)) or 0} states {asked.count('states')} lists {asked.count('list')} compared {asked.count('compare')}",
+      f"note {any('had not yet computed whether 1 pull request conflict' in n for n in p['notes'])}",
+      f"rows {len(p['turn'])} counted {p['requests'] == len(asked)} read-after-wait {last[0] is None or read_at[0] >= last[0]}")
+PY
+)
+}
+waited MERGEABLE CONFLICTING
+out_has "exit 0 slept 0 states 1 lists 1 compared 0 note False rows 1 counted True" && ! out_has "asking again" \
+  && ok "every state known at once: no wait, one small request more" || { echo "$out"; no "wait: known at once"; }
+waited UNKNOWN CONFLICTING
+out_has "exit 0 slept 60 states 2 lists 1 compared 1 note False rows 1 counted True read-after-wait True" && out_has "1 pull request conflict: asking again in 60 s" \
+  && ok "unknown, then known: one wait, then everything read once, the conflict compared, the time of the data after the wait" || { echo "$out"; no "wait: unknown then known"; }
+waited UNKNOWN UNKNOWN MERGEABLE
+out_has "exit 0 slept 60+60 states 3 lists 1 compared 0 note False" && ok "known after the second wait: read then, without the note" || { echo "$out"; no "wait: known after two"; }
+waited UNKNOWN
+out_has "exit 0 slept 60+60 states 3 lists 1 compared 0 note True rows 1 counted True read-after-wait True" \
+  && ok "unknown throughout: two waits at most, then the page with the note" || { echo "$out"; no "wait: unknown throughout"; }
+waited down
+out_has "exit 0 slept 0 states 1 lists 1" && ok "the states unread: no wait, the page is still read" || { echo "$out"; no "wait: states unread"; }
+FLAGS= waited UNKNOWN
+out_has "exit 0 slept 0 states 0 lists 1 compared 0 note True" && ok "without --wait-mergeable: no wait and no request for the states, the note as before" || { echo "$out"; no "wait: not asked for"; }
 echo "== rows from other tools"
 ROWS="$REPO/tests/fixtures/dashboard/tracker.json"
 out=$(cd "$T/brain" && km dashboard --as BOB --snapshot "$FIX" --rows "$ROWS" --out "$T/rows" 2>&1); code=$?
@@ -187,6 +246,21 @@ out=$(cd "$T/brain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/drop"
 ! grep -q "tracker" "$T/fake/calls" && ok "a rows file adds no request" || no "rows file requests"
 kmpy -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("maintainers_kind") != "logins")' "$T/saved.json" \
   && ok "without maintainers: in the schema, a live run saves its maintainers as logins (KM_MAINTAINERS)" || no "maintainers_kind of a live run"
+rm -f "$T/fake/calls"
+out=$(cd "$T/brain" && PATH="$T/bin:$PATH" KM_MAINTAINERS="dave, alice" km dashboard --as ALI --out "$T/edrop" --save "$T/esaved.json" 2>&1); code=$?
+{ [ "$code" = 0 ] && ! grep -q "actions/variables" "$T/fake/calls" \
+  && kmpy -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit((s.get("maintainers_kind"), s.get("maintainers")) != ("logins", ["alice", "dave"]) or any("maintainers" in n for n in s["notes"]))' "$T/esaved.json"; } \
+  && ok "KM_MAINTAINERS in the environment names the maintainers (logins), without the variables API a workflow token may not read" || { echo "$out"; no "KM_MAINTAINERS from the environment ($code)"; }
+rm -f "$T/fake/calls"
+out=$(cd "$T/brain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/vdrop" --save "$T/vsaved.json" 2>&1)
+grep -q "actions/variables/KM_MAINTAINERS" "$T/fake/calls" && ok "without it in the environment, the repository variable is read through the API" || no "variables API read ($out)"
+for v in "" " "; do
+  rm -f "$T/fake/calls"
+  out=$(cd "$T/brain" && PATH="$T/bin:$PATH" KM_MAINTAINERS="$v" km dashboard --as ALI --out "$T/nvdrop" --save "$T/nvsaved.json" 2>&1)
+  { grep -q "actions/variables/KM_MAINTAINERS" "$T/fake/calls" \
+    && kmpy -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(s.get("maintainers") != [] or not any("who the maintainers are could not be read" in n for n in s["notes"]))' "$T/nvsaved.json"; } \
+    && ok "KM_MAINTAINERS='$v' in the environment (an unset variable a workflow passes) counts as unset: read through the API, the note where that fails" || no "empty KM_MAINTAINERS ('$v': $out)"
+done
 git init -q "$T/mbrain" && git -C "$T/mbrain" remote add origin https://github.com/o/brain.git
 printf 'maintainers: [DAV]\n' > "$T/mbrain/schema.local.yaml"
 out=$(cd "$T/mbrain" && PATH="$T/bin:$PATH" km dashboard --as ALI --out "$T/mdrop" --save "$T/msaved.json" 2>&1); code=$?

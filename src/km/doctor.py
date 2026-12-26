@@ -543,7 +543,7 @@ def check_environment(repo: str, name: str, if_missing: tuple[str, str] | None, 
 
 # km.init.TEAM's workflows, by name: km.init needs PyYAML, which km doctor runs without
 TEAM_WORKFLOWS = ("ci", "staleness", "main-guard", "approve-fork-ci", "review-request-guide", "automerge", "signoff",
-                  "signoff-review", "bump-mounted-pins")
+                  "signoff-review", "dashboard", "bump-mounted-pins")
 
 
 def check_runner(root: Path) -> tuple[str, bool] | None:

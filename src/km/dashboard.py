@@ -1,4 +1,4 @@
-"""What waits for a person in this brain: `km dashboard [--as INITIALS | --all] [--out DIR] [--open] [--json]`.
+"""What waits for a person in this brain: `km dashboard [--as INITIALS | --all] [--out DIR] [--open] [--json] [--wait-mergeable]`.
 
 A static HTML page per person with three groups: "Your turn" (open pull requests where the next step
 is the viewer's), "Waiting on others" (the viewer's pull requests where it is someone else's) and
@@ -15,7 +15,8 @@ gives their login, else as @login, with or without a map: a login never reads or
 initials, and a viewer known by login only owns no pages. Initials never start with `@` or `team:`:
 schema.local.yaml, `--as` and `km.initials` refuse them, and a page `owner: "@zed"` names nobody. Logins
 compare in any case, as on GitHub (a login the map lacks is named as first seen). `maintainers:` (initials) in schema.local.yaml says who sees the "Ready to merge" rows: only a
-viewer with those initials; without it, the repository variable KM_MAINTAINERS (logins): only the
+viewer with those initials; without it, the repository variable KM_MAINTAINERS (logins; the environment
+variable KM_MAINTAINERS where set and not empty, as a workflow passes it, else read through the API): only the
 person the map makes of such a login, or the signed-in login itself in any case (a snapshot without
 `maintainers_kind`, from an older km, names no maintainer and says so). An approval on GitHub
 (A7) counts only from a login in the people map; without a map, one from an owner, member or
@@ -29,7 +30,12 @@ asks the person to approve again, one where it was not compared goes to `/km pr`
 asked that person again after the push it waits on them (W1). On the author's row an approval leads
 over a new comment (A4): it names the next step.
 
-Data, all reads, each loop with a fixed upper bound and no `--paginate` or polling:
+Data, all reads, each loop with a fixed upper bound, no `--paginate`, and no waiting without `--wait-mergeable`:
+  - with `--wait-mergeable` (the dashboard workflow passes it) first the merge state alone of the open pull
+    requests, one small GraphQL query. GitHub computes that state anew after the default branch moves, when
+    it is asked for; while it is unknown for one of them, km waits MERGE_WAIT seconds and asks again, at
+    most MERGE_WAITS times. Everything below is read after that, once, so the time of the data is after the
+    wait; a state still unknown then stays a note, as without the option;
   - open pull requests: one GraphQL query per PAGE pull requests, at most MAX_PAGES pages;
   - per open, non-draft pull request its changed files (first page of 100; more counts as not read);
   - the frontmatter of the changed docs at the head: GraphQL batches of BLOB_BATCH blobs;
@@ -94,6 +100,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -118,6 +125,8 @@ MAX_RUNS = 30             # workflow-run lookups
 MAX_COMPARES = 30         # overlap lookups for conflicting pull requests
 MAX_MENTIONS = 100        # D4: pull requests that pages call open, looked up per run (MENTION_BATCH a request)
 MENTION_BATCH = 50
+MERGE_WAITS = 2           # --wait-mergeable: waits for GitHub to compute the merge states, at most
+MERGE_WAIT = 60           # seconds of each
 MAX_REQUESTS = 300        # hard cap per run, whatever the loops above add up to
 TIMEOUT = 60
 CI_WORKFLOW = "ci"
@@ -160,6 +169,16 @@ query($owner:String!,$name:String!,$page:Int!,$cursor:String){
     }
   }
 }
+"""
+
+# the merge states alone, of the pull requests QUERY reads (the same order): 1 point of GitHub's GraphQL
+# budget, where a page of QUERY costs 27
+MERGE_STATES = f"""
+query mergeStates($owner:String!,$name:String!){{
+  repository(owner:$owner,name:$name){{
+    pullRequests(states:OPEN,first:{PAGE * MAX_PAGES},orderBy:{{field:CREATED_AT,direction:ASC}}){{nodes{{number mergeable}}}}
+  }}
+}}
 """
 
 
@@ -207,6 +226,21 @@ def read_prs(api: Api, owner: str, name: str) -> tuple[dict | None, list, bool]:
             return repo, nodes, False
         cursor = info.get("endCursor")
     return repo, nodes, True
+
+
+def wait_mergeable(api: Api, owner: str, name: str) -> None:
+    """Return once GitHub has computed the merge state of every open pull request, after MERGE_WAITS waits
+    of MERGE_WAIT seconds, or when the states cannot be read: collect() reads what there is, and notes
+    a state still unknown. Asking is what makes GitHub compute it."""
+    for left in range(MERGE_WAITS, -1, -1):
+        got = api("api", "graphql", "-f", f"query={MERGE_STATES}", "-f", f"owner={owner}", "-f", f"name={name}")
+        prs = objs((((got or {}).get("data") or {}).get("repository") or {}).get("pullRequests"))
+        unknown = sum(1 for p in prs if conflicts(p) is None)
+        if not unknown or not left:
+            return
+        print(f"km dashboard: GitHub has not yet computed whether {plural(unknown, 'pull request')} conflict: "
+              f"asking again in {MERGE_WAIT} s", file=sys.stderr)
+        time.sleep(MERGE_WAIT)
 
 
 def read_files(api: Api, repo: str, number: int) -> list | None:
@@ -353,9 +387,10 @@ def review_asks(prs: list, docs: dict, who: People) -> list[tuple[str, str]]:
     return sorted(asks)
 
 
-def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
-    """The snapshot: everything the rules read. None when the open pull requests could not be read."""
-    api = Api()
+def collect(root: Path, repo: str, now: dt.datetime, api: Api | None = None) -> dict | None:
+    """The snapshot: everything the rules read. None when the open pull requests could not be read. API:
+    the one an earlier read of this run went through, so its requests count."""
+    api = api or Api()
     owner, name = repo.split("/", 1)
     head, nodes, cut = read_prs(api, owner, name)
     if head is None:
@@ -433,8 +468,14 @@ def collect(root: Path, repo: str, now: dt.datetime) -> dict | None:
 
     maintainers = SCHEMA.get("maintainers")
     if not isinstance(maintainers, list):
-        got = api("api", f"repos/{repo}/actions/variables/KM_MAINTAINERS")
-        value = got.get("value") if isinstance(got, dict) else None
+        # the environment's KM_MAINTAINERS where it is set and not empty (a workflow passes the variable
+        # there: its token may not read repository variables; an unset variable reaches it as ""), else
+        # the repository variable through the API
+        if os.environ.get("KM_MAINTAINERS", "").strip():
+            value = os.environ["KM_MAINTAINERS"]
+        else:
+            got = api("api", f"repos/{repo}/actions/variables/KM_MAINTAINERS")
+            value = got.get("value") if isinstance(got, dict) else None
         maintainers = [m for m in re.split(r"[\s,]+", value or "") if m]
         if value is None:
             notes.append("who the maintainers are could not be read: no \"Ready to merge\" rows")
@@ -575,6 +616,11 @@ def objs(conn) -> list[dict]:
     return [x for x in (conn or {}).get("nodes") or [] if isinstance(x, dict)]
 
 
+def conflicts(pr: dict) -> bool | None:
+    """Whether it conflicts with its base; None while GitHub has not computed it."""
+    return {"CONFLICTING": True, "MERGEABLE": False}.get(pr.get("mergeable"))
+
+
 def ci_checks(pr: dict) -> list:
     """The check runs of the brain's ci workflow on the head; never the rollup's overall state."""
     commits = objs(pr.get("commits")) or [{}]
@@ -668,8 +714,7 @@ def facts(pr: dict, snap: dict, who: People) -> dict:
     n = str(pr["number"])
     author = who(login(pr))
     labels = sorted({str(x.get("name")) for x in objs(pr.get("labels"))})
-    mergeable = pr.get("mergeable")
-    conflict = True if mergeable == "CONFLICTING" else False if mergeable == "MERGEABLE" else None
+    conflict = conflicts(pr)
     files = snap["files"].get(n)
     docs = snap["docs"].get(n)
     overlap = snap["overlap"].get(n)
@@ -1574,6 +1619,9 @@ def main() -> int:
     ap.add_argument("--repo", metavar="OWNER/NAME", help="the brain's GitHub repository (default: its upstream)")
     ap.add_argument("--snapshot", metavar="FILE", help="render from a saved snapshot, without requests")
     ap.add_argument("--save", metavar="FILE", help="also save the snapshot of this run")
+    ap.add_argument("--wait-mergeable", action="store_true",
+                    help=f"while GitHub has not computed whether an open pull request conflicts (after a merge), wait {MERGE_WAIT} s "
+                         f"and ask again, at most {MERGE_WAITS} times, before reading (nothing to wait for with --snapshot)")
     ap.add_argument("--rows", metavar="FILE", action="append", default=[],
                     help=f"rows another tool wrote (repeatable), besides the files in {ROWS_DIR}/ in the git directory")
     a = ap.parse_args()
@@ -1611,7 +1659,10 @@ def main() -> int:
             if not me:
                 print("km dashboard: could not ask GitHub who you are (`gh auth status`)", file=sys.stderr)
                 return GITHUB_UNREAD
-        snap = collect(root, repo, dt.datetime.now(dt.timezone.utc))
+        api = Api()
+        if a.wait_mergeable:
+            wait_mergeable(api, *repo.split("/", 1))
+        snap = collect(root, repo, dt.datetime.now(dt.timezone.utc), api)     # the time of the data: after the wait
         if snap is None:
             print("km dashboard: the open pull requests could not be read; no page written", file=sys.stderr)
             return GITHUB_UNREAD
