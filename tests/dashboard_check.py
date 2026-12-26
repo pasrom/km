@@ -1327,6 +1327,8 @@ expired = [{"name": "approve-fork-ci", "status": "completed", "conclusion": "suc
 r = row("DAV", 119, mutate(119, lambda p, s, n: s["runs"].update({n: expired})))
 check((r["id"], r["kind"], r["link"], r["action"]) == ("M2", "start_ci", "https://github.com/o/brain/pull/119", "Open the pull request"),
       f"M2 start_ci: a finished ci run gives the pull request, not the run ({r['kind']} {r['link']} {r['action']})")
+check(r["line"] == "The ci check has no result" and r["line"] == row("DAV", 119)["line"],
+      f"M2 start_ci: the line names the check km waits on, the ci workflow's, whatever other check passed ({r['line']})")
 # M2 approve_ci: the run that waits for the approval, not the first ci run listed
 both = [{"name": "ci", "status": "completed", "conclusion": "failure", "event": "pull_request", "url": "https://github.com/o/brain/actions/runs/1120"},
         {"name": "ci", "status": "completed", "conclusion": "action_required", "event": "pull_request", "url": "https://github.com/o/brain/actions/runs/112"}]

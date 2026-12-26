@@ -1031,7 +1031,7 @@ def merge_matches(f: dict) -> list[dict]:
     if f["ci"] == "waiting" or (f["ci"] == "none" and f["ci_none_reason"] == "control-file"):
         # whose pull request it is, a fork or not, is not read here: the text says neither
         waiting = f["ci"] == "waiting"
-        m.append(sig("M2", "The check waits for your approval to run" if waiting else "No check result for this pull request",
+        m.append(sig("M2", "The check waits for your approval to run" if waiting else f"The {CI_WORKFLOW} check has no result",
                      "Review all changed files. If anything is unclear, stop and ask another maintainer. If not, "
                      + ('press "Approve and run".' if waiting else "start the check: close and reopen the pull request.")
                      + " That may run code from this pull request.",
