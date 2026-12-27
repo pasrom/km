@@ -4,7 +4,7 @@ This file defines the rules every person and AI assistant follows in the **<BRAI
 
 ## Access & reading model
 
-- **One merger.** Only the maintainer merges to `main`; everyone else has **read** access to the repository and reads the markdown directly. Contributions come as a **pull request** (the maintainer reviews and merges) or are **promoted** from a personal brain via `km promote`. Git history and pull requests show each contributor; they serve provenance, never per-person analysis. The `author` field records who authored the knowledge.
+- **One merger.** Only the maintainer merges to `main` (and the automerge workflow, where it is switched on); everyone else has **read** access to the repository and reads the markdown directly. Contributions come as a **pull request** (the maintainer reviews and merges) or are **promoted** from a personal brain via `km promote`. Git history and pull requests show each contributor; they serve provenance, never per-person analysis. The `author` field records who authored the knowledge.
 - **No direct push to `main`, the maintainer included.** `main` changes only by merging a pull request (rebase merge). There are two exceptions: the first push into the empty repository, which creates `main`, and the weekly staleness run, which commits its demotions to `main` itself. The pre-commit hook refuses a commit on `main`; where the host does not enforce the rule, the main-guard workflow fails and opens an issue for any commit on `main` that no merged pull request contains.
 - **Curated corpus, not a workshop.** The <BRAIN> holds finished, reviewed knowledge; drafts and half-thoughts stay in personal brains. `status` marks maturity: read `accepted` as current and authoritative, `review` as submitted, `draft` as work in progress.
 - **"Served" set (optional AI feed).** A doc is served when it is on `main` **and** `status: accepted` **and** its `audience` is allowed. CI builds an optional per-audience bundle (`internal` / `customer`) as a filtered, machine-readable feed for AI/RAG; people just read the repo.
@@ -129,4 +129,4 @@ Enabled in `schema.local.yaml`: the **gate** (`secret` / `leak` / `bergab` / `fr
 ## Cross-references & git
 
 - Relative markdown links in bodies; `related:` / `supersedes:` / `superseded_by:` use **repo-root-relative** paths. Never duplicate content, link.
-- Conventional Commits `type(scope): description`; the PR title carries the ticket key. Work on a branch named by the ticket key; `main` changes only through a merged pull request.
+- Conventional Commits `type(scope): description`; the PR title carries the ticket key. Work on a branch named by the ticket key; `main` changes only through a merged pull request, with the two exceptions named under "Access & reading model".
