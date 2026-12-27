@@ -27,7 +27,9 @@ check_index: true
 
 # Opt-in advisory gate (a metadata lint, not an enforcement boundary): secrets in any doc, forbidden
 # terms / external emails in customer-facing docs, a served doc linking to an unfinished one, and
-# stale served docs. A gitignored .gate-terms.txt (customer codes / names) can be added later.
+# stale served docs. No forbidden term is set yet: list them as gate.forbidden_terms, or keep them
+# (customer codes / names) in the gitignored .gate-terms.txt and name it as gate.forbidden_terms_file.
+# CI does not have that file: there km validate warns and checks only the terms listed here.
 gate:
   enabled: true
   served_status: accepted
