@@ -25,6 +25,8 @@ name: dashboard
 
 on:
   push:
+    # fixed, as in ci.yml and main-guard.yml: without it every push to any branch would leave a skipped
+    # run. Where the default branch has another name, only the schedule and a run by hand publish
     branches: [main]
   schedule:
     # asks for a run every 15 minutes, 06:07 to 18:52 UTC, Monday to Friday (GitHub's cron is UTC), an
@@ -35,21 +37,21 @@ on:
 
 # One queue: one run at a time, a newer run replaces a waiting one and never cancels a running one, so
 # runs publish in the order they read. Every run reads the whole state anew, so a replaced waiting run
-# loses nothing: the run that replaced it reads later and publishes. A run by hand on another branch
-# publishes nothing and gets a group of its own, so it never replaces a waiting run that would publish.
-# A scheduled run is always on the default branch.
+# loses nothing: the run that replaced it reads later and publishes. A push or a run by hand on another
+# branch or a tag publishes nothing and gets a group of its own, so it never replaces a waiting run that
+# would publish. A scheduled run is always on the default branch, and its event may not name it.
 concurrency:
-  group: dashboard-${{ github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch && github.run_id || 'queue' }}
+  group: dashboard-${{ github.event_name != 'schedule' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.run_id || 'queue' }}
   cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   build:
-    # on, not stopped, and not a run by hand on another branch, which would publish nothing
+    # on, not stopped, and not a push or a run by hand on another branch or a tag, which would publish nothing
     if: >-
       vars.KM_DASHBOARD == '1' && vars.KM_BOTS_OFF != '1'
-      && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch)
+      && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     # the brain's runner (`runner:` in schema.local.yaml, else ubuntu-latest), written here by km
     runs-on: <RUNNER>
     timeout-minutes: 20
@@ -225,7 +227,7 @@ jobs:
     # as build, and only for the default branch, as build read it through the API
     if: >-
       needs.build.outputs.go == 'true' && vars.KM_DASHBOARD == '1' && vars.KM_BOTS_OFF != '1'
-      && github.ref_name == needs.build.outputs.default
+      && github.ref == format('refs/heads/{0}', needs.build.outputs.default)
     runs-on: <RUNNER>
     timeout-minutes: 5
     permissions:
