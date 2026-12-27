@@ -39,6 +39,7 @@ jobs:
       - run: bash tests/signoff_check_smoke.sh
       - run: bash tests/signoff_smoke.sh
       - run: bash tests/skill_smoke.sh
+      - run: bash tests/docs_smoke.sh
       - run: bash tests/hook_smoke.sh
       - run: bash tests/mounted_pins_smoke.sh
       - run: bash tests/runner_smoke.sh
