@@ -178,6 +178,12 @@ printf -- '---\ntype: note\ntitle: C\naud: customer\ntimestamp: 2026-08-26\nauth
 out="$(cd "$GI" && git add -A && kmt serve 2>&1)"; rc=$?; out2="$(cd "$GI" && km list --audience customer 2>&1)"
 { [ "$rc" = 0 ] && grep -q "served: internal=1 customer=1" <<< "$out" && grep -q "aud-doc.md" <<< "$out2"; } \
   && ok "serve and km list --audience read the audience through its alias" || no "serve/list audience alias ($rc: $out; $out2)"
+# `date`, which the base schema takes for timestamp, fills the bundle's `updated`; a timestamp beside it wins
+printf -- '---\ntype: note\ntitle: O\ndate: 2026-08-25\nauthor: X\nstatus: accepted\ntags: [t]\n---\nbody\n' > "$GI/f/old-doc.md"
+printf -- '---\ntype: note\ntitle: B\ndate: 2026-08-25\ntimestamp: 2026-08-27\nauthor: X\nstatus: accepted\ntags: [t]\n---\nbody\n' > "$GI/f/both-doc.md"
+out="$(cd "$GI" && git add -A && kmt serve 2>&1)"; rc=$?; got="$(grep -oE '"path": "[^"]*"|"updated": [^}]*' "$GI/dist/served/internal.jsonl" | paste -sd' ' -)"
+[ "$rc" = 0 ] && [ "$got" = '"path": "f/aud-doc.md" "updated": "2026-08-26" "path": "f/both-doc.md" "updated": "2026-08-27" "path": "f/old-doc.md" "updated": "2026-08-25"' ] \
+  && ok "serve: a doc that gives date gets it as updated, a timestamp beside it wins" || no "serve date alias ($rc: $out; $got)"
 rm -rf "$GI"
 
 # a bare [[slug]] in an _index.md is a file name, never a glob pattern
