@@ -1,5 +1,5 @@
-"""`km search TERM...`: search the merged docs and the open pull requests of the brain and of every
-mounted brain, and say per brain what was searched.
+"""`km search TERM...`: search the docs as checked out and the open pull requests of the brain and of
+every mounted brain, and say per brain what was searched.
 
 A question to a brain starts here, so that no brain's docs or open pull requests go unsearched
 without saying so: each brain in scope gets a coverage line, `searched`, `PARTIAL` or `NOT SEARCHED`

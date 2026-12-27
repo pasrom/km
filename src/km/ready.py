@@ -29,8 +29,8 @@ Fails closed: anything it cannot read or decide counts as level human. That is a
 (the file list, a tree, the base schema, a doc), a doc without frontmatter or whose frontmatter does
 not parse, holds a YAML anchor or merge key, nests deeper than common.MAX_DEPTH or is over the size
 limit (common.frontmatter_problem, named in the line), a removed doc or one moved out
-of the docs or into them, a head other than `--head`, a label applied by a deleted account, and a
-pull request that changes no doc.
+of the docs or into them, on the levels path a head other than `--head`, a label applied by a deleted
+account, and a pull request that changes no doc.
 
 Prints one line, `counts: ...` or `does not count: ...`, never a frontmatter value; a broken local
 schema.local.yaml is such a line too. Exit 0 when the label counts, 1 when not, 2 on a usage error.
