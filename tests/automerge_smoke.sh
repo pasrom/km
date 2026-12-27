@@ -427,18 +427,29 @@ setup 88g; printf '__version__ = "1.20.0"\n' > "$F/$INIT"; gate_pin skip "the co
 setup 89g; SIGNOFF_APP=7 pin "      - uses: pasrom/km@$K1 # v1.27.0\n"
 grep -q "automerge needs km 1.28.0 or later" <<<"$out" && [ -z "$got" ] && ok "version gate: with KM_SIGNOFF_APP_ID, km 1.28.0 or later" || no "signoff version gate ($out; $got)"
 setup 89h; SIGNOFF_APP=7 gate_pin run "with KM_SIGNOFF_APP_ID a pin of km 1.28.0 runs" "      - uses: pasrom/km@$K1 # v1.28.0\n"
-# the requirement is stated once, as need= in the pin step: the header, the README and km upgrade's note
-# name that version (a release's version bump must not move it)
-kmpy - "$REPO" <<'PY2' && ok "the header, the README and km upgrade name the version gate's km" || no "a requirement sentence names another km than the version gate"
+# the requirement is stated once, as need= in the pin step: the header, docs/workflows.md and km upgrade's note
+# name that version (a release's version bump must not move it), and so do the tables of the workflows in the
+# README and docs/workflows.md, for signoff and dashboard too
+kmpy - "$REPO" <<'PY2' && ok "the header, the docs and km upgrade name the version gate's km" || no "a requirement sentence names another km than the version gate"
 import re, sys
 repo = sys.argv[1]
 wf = open(f"{repo}/src/km/templates/team/automerge.yml").read()
 need = re.search(r"\bneed=(\d+\.\d+\.\d+)\b", wf).group(1)
-readme = next(ln for ln in open(f"{repo}/README.md") if ln.startswith("A team brain also gets `automerge`"))
+docs = open(f"{repo}/docs/workflows.md", encoding="utf-8").read()
+section = re.search(r"(?ms)^## automerge\n(.*?)^### Conditions", docs).group(1)
 upgrade = re.search(r'if tpl == "team/automerge.yml":\n(.*?)\n\s*if ', open(f"{repo}/src/km/upgrade.py").read(), re.S).group(1)
-for where, text in (("header", wf.split("\non:", 1)[0]), ("README", readme), ("km upgrade", upgrade)):
+for where, text in (("header", wf.split("\non:", 1)[0]), ("docs/workflows.md", section), ("km upgrade", upgrade)):
     said = re.findall(r"\bkm (\d+\.\d+\.\d+) or later", text)
     assert said and set(said) == {need}, (where, said, need)
+for name, head in (("signoff", "signoff and signoff-review"), ("dashboard", "dashboard")):   # and their own sections
+    least = re.search(r"\bneed=(\d+\.\d+\.\d+)\b", open(f"{repo}/src/km/templates/team/{name}.yml", encoding="utf-8").read()).group(1)
+    said = re.findall(r"\bkm (\d+\.\d+\.\d+) or later", re.search(rf"(?ms)^## {head}\n(.*?)^## ", docs).group(1))
+    assert said and set(said) == {least}, (name, said, least)
+for name in ("automerge", "signoff", "dashboard"):
+    least = re.search(r"\bneed=(\d+\.\d+\.\d+)\b", open(f"{repo}/src/km/templates/team/{name}.yml", encoding="utf-8").read()).group(1)
+    for where, text in (("README.md", open(f"{repo}/README.md", encoding="utf-8").read()), ("docs/workflows.md", docs)):
+        row = re.search(rf"(?m)^\| \[{name}\b.*\|(.*)\|$", text).group(1)
+        assert re.findall(r"\d+\.\d+\.\d+", row)[:1] == [least], (where, name, row, least)
 PY2
 # --- the jobs' if: gates, evaluated as GitHub would on these contexts ---
 cat > "$T/gate.py" <<'EOF'

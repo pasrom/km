@@ -33,7 +33,7 @@ OWNER = re.compile(rf"(?:\b(?:orgs|organizations|users)/|(?<![\w.-])github\.com/
                    r"|(?<![\w$.{<-])([A-Za-z0-9][A-Za-z0-9-]*)\.github\.io"
                    rf"|(?<![\w$.{{<+-])(?:\d+\+)?({NAME})@users\.noreply\.github\.com", re.I)
 HERE = Path(__file__).resolve().parent
-# what the smoke test scans by default: the driver and its own test (the README's e2e lines are passed in)
+# what the smoke test scans by default: the driver and its own test (the documentation's e2e lines are passed in)
 DEFAULT = [HERE, HERE.parent / "tests" / "e2e_smoke.sh"]
 
 

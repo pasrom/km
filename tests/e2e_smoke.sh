@@ -11,9 +11,9 @@ E2E="$REPO/e2e"
 echo "== name check"
 out="$(env -u KM_E2E_DENY_FILE "$PY" "$E2E/check_names.py" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && ok "e2e/ and this test name no repository but pasrom/km" || no "e2e/ names something ($out)"
-grep 'e2e' "$REPO/README.md" > "$T/readme-e2e.txt"
-out="$(env -u KM_E2E_DENY_FILE "$PY" "$E2E/check_names.py" "$T/readme-e2e.txt" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && ok "the README's e2e lines name nothing" || no "README e2e lines ($out)"
+grep -h 'e2e' "$REPO/README.md" "$REPO/CONTRIBUTING.md" "$REPO/CHANGELOG.md" "$REPO"/docs/*.md > "$T/docs-e2e.txt"
+out="$(env -u KM_E2E_DENY_FILE "$PY" "$E2E/check_names.py" "$T/docs-e2e.txt" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ -s "$T/docs-e2e.txt" ] && ok "the documentation's e2e lines name nothing" || no "documentation e2e lines ($out)"
 mkdir -p "$T/names"
 printf 'clone https://github.com/pasrom/km.git and pasrom/km@abc\napi repos/{org}/{repo}/pulls\nuses: $ORG/$REPO\ncp -r e2e/runs out\n' > "$T/names/clean.txt"
 out="$(env -u KM_E2E_DENY_FILE "$PY" "$E2E/check_names.py" "$T/names/clean.txt" 2>&1)"; rc=$?

@@ -1291,8 +1291,8 @@ for v in sorted(set(PEOPLE.values())):
         ok = (r["kind"] in d.KIND_OF[r["id"]] and isinstance(r["action"], str) and 1 <= len(r["action"].split()) <= 4
               and r["action"] == d.action_for(r["link"]) and (r["check_failed"] is None if r["id"].startswith("D") else r["check_failed"] in (True, False, None)))
         check(ok, f"{v} {r['id']} {r.get('number') or r['path']}: kind {r['kind']}, action {r['action']!r}, check_failed {r['check_failed']}")
-README = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-check(all(f"`{k}`" in README for k in d.KINDS), f"the README names every kind ({[k for k in d.KINDS if f'`{k}`' not in README]})")
+ROWS_DOC = (Path(__file__).parent.parent / "docs" / "dashboard-rows.md").read_text(encoding="utf-8")
+check(all(f"`{k}`" in ROWS_DOC for k in d.KINDS), f"docs/dashboard-rows.md names every kind ({[k for k in d.KINDS if f'`{k}`' not in ROWS_DOC]})")
 check(all("kind" not in x and "action" not in x and x["check_failed"] is False for x in page("BOB")["drafts"]),
       "a draft carries check_failed only: it has no rule id, so no kind")
 
