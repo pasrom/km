@@ -29,11 +29,14 @@ condition holds:
 - the base's ci.yml runs the sign-off check (`km validate --signoff-since`), and on exactly the head
   commit (its check runs and commit statuses, not the pull request's checks, which follow a push) every
   check run of km's ci workflow passed, its sign-off job `validate` among them, and every other check
-  passed or was skipped (a fork's ci run that waits for a person's approval is no check: the queue's
-  rule, skills/km/reference/queue.md). Checks still pending other than ci are waited for (--wait); a
-  pending ci is not, since its completion runs the workflow again. Of a check name, only its newest run
-  in a check suite counts. The ci run is the pull request's own, not a dispatched one. The workflow's
-  own runs (--self) are left out, and so are the human-approval bot's jobs and its km/signoff check
+  passed or was skipped; any pull_request run of ci.yml on the head commit that has not run yet (queued,
+  or waiting for a person's approval, as a fork's run may), another pull request's that shares the head
+  included (a fork's run names no pull request), counts as a pending ci check, even beside another
+  run's pass on the same commit, and blocks until it finishes or a new push moves the head. Checks
+  still pending other than ci are waited for (--wait); a pending ci is not, since its completion runs
+  the workflow again. Of a check name, only its newest run in a check suite counts. The ci run is the
+  pull request's own, not a dispatched one. The workflow's own runs (--self) are left out, and so are
+  the human-approval bot's jobs and its km/signoff check
   (judged above where a doc needs it). The head carries the tip's ci.yml (the same blob), so its run used
   the ci.yml the tip has;
 - no reviewer's latest review requests changes;
@@ -134,7 +137,7 @@ def checks(repo: str, sha: str, own: str) -> list[dict] | None:
     runs = lines("api", "--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq",
                  ".check_runs[] | {id, name, status, conclusion, suite: .check_suite.id, app: .app.slug} | tojson")
     flows = lines("api", "--paginate", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--jq",
-                  ".workflow_runs[] | {suite: .check_suite_id, name, path, event} | tojson")
+                  ".workflow_runs[] | {suite: .check_suite_id, name, path, event, status, conclusion} | tojson")
     status = lines("api", "--paginate", f"repos/{repo}/commits/{sha}/status?per_page=100", "--jq",
                    ".statuses[] | {context, state} | tojson")
     if runs is None or flows is None or status is None:
@@ -153,6 +156,13 @@ def checks(repo: str, sha: str, own: str) -> list[dict] | None:
         if key not in newest or r["id"] > newest[key][0]:
             newest[key] = (r["id"], row)
     rows = [row for _, row in newest.values()]
+    # a ci run of the pull request that has not run (queued, or waiting for a person's approval) has no
+    # check run to show it: a pending row of its own, so another run's pass on the commit does not count
+    for f in flows:
+        if isinstance(f, dict) and f.get("path") == CI_PATH and f.get("event") == "pull_request" \
+                and (f.get("status") != "completed" or "action_required" in (f.get("status"), f.get("conclusion"))):
+            rows.append({"workflow": f.get("name") or "ci", "path": CI_PATH, "event": "pull_request",
+                         "name": "(a run that has not run)", "bucket": "pending"})
     for st in status:
         if not isinstance(st, dict):
             return None
@@ -168,7 +178,8 @@ def check_reasons(rows: list[dict]) -> list[str]:
     why = []
     ci = [r for r in rows if r["path"] == CI_PATH]
     if any(r["bucket"] == "pending" for r in ci):
-        why.append("ci has not finished on the head (a pull request's ci run runs this check again when it completes)")
+        why.append("ci has not finished on the head or waits for a person's approval (a pull request's ci run runs "
+                   "this check again when it completes)")
     elif not any(r["name"] == CI_JOB and r["bucket"] == "pass" for r in ci):
         why.append("no passing ci check on the head (a fork's ci run may wait for a person's approval)")
     elif bad := [r for r in ci if r["bucket"] != "pass"]:
