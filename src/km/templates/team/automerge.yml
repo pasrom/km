@@ -409,7 +409,7 @@ jobs:
               and .draft == false and .head.sha == $h and .base.ref == $b and any(.labels[]?; .name == "km:ready")
               and (any(.labels[]?; .name == "km:blocked") | not)' <<<"$pr" >/dev/null; then
             echo "::notice::the head, the base, the reviews or the label changed after the check: nothing merged"
-            post "$marker"$'\n'"Not merged by the automerge workflow: the head, the default branch, the reviews or the label changed after it was checked. It checks again when ci completes on a new push, when \`km:ready\` is applied again, or when it is run by hand."
+            post "$marker"$'\n'"Not merged by the automerge workflow: the head, the default branch, the reviews or the label changed after it was checked. It checks again when ci passes on a new push, when \`km:ready\` is applied again, or when it is run by hand."
             exit 0
           fi
           # KM_AUTOMERGE_APP=1 without the App's token (secrets missing, the key refused): nothing merges,

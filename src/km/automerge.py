@@ -376,7 +376,7 @@ def comment(result: dict) -> str:
             f"{SIGNOFF_CHECK} signs off every changed doc), "
             f"ci passed and nothing else stops it. These do not hold at {result['head'][:7]}:\n\n"
             f"```\n{rows}\n```\n\n"
-            f"It checks again when ci completes on a new push, when `{LABEL}` is applied again, or when the pull "
+            f"It checks again when ci passes on a new push, when `{LABEL}` is applied again, or when the pull "
             f"request is marked ready for review. One that needs a person (a doc at level human without a sign-off, "
             f"a control file) waits for the maintainer's merge.")
 
