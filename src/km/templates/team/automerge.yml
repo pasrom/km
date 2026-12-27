@@ -63,8 +63,14 @@ name: automerge
 # since its ci run, as a person merging it would. A third act for the same pull request while one
 # runs and another waits replaces the waiting one, which then shows as cancelled. A failed ci check
 # run in another check suite on the same commit (another pull request from the branch, a run of an
-# earlier event) keeps blocking until a new push. A ci.yml changed on the default branch and changed
-# back to the head's text is not told apart from one never changed.
+# earlier event) keeps blocking until a new push. Where two open pull requests share a head, a ci run
+# of the other one that has not run blocks this one too, and its completion re-judges neither (resolve
+# finds no single pull request): apply km:ready again or run this by hand. The runs listing can leave
+# a fork's waiting run out for minutes, so a pull request judged in that window can still merge on
+# another run's pass. A pull_request ci run of the head that ended with no check run and no success
+# (a startup failure, cancelled before any job) leaves no row, so another run's pass still counts. A
+# ci.yml changed on the default branch and changed back to the head's text is not told apart from
+# one never changed.
 on:
   workflow_run:
     workflows: [ci]

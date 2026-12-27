@@ -60,7 +60,11 @@ checks(){ printf '%s\n' "$@" | jq -Rs '[split("\n")[] | select(. != "") | split(
     "$F/rows" > "$F/commits_${HEAD}_check-runs_per_page_100${N:+.$N}"
   jq --arg ev "${EVENT:-pull_request}" '{workflow_runs: ([.[] | select(.w != "unlisted") | (.w | split("@")[0]) as $n
     | {check_suite_id: (.w | explode | add), name: $n, path: ".github/workflows/\($n).yml", event: $ev,
-       }] | unique)}' "$F/rows" > "$F/actions_runs_head_sha_${HEAD}_per_page_100${N:+.$N}"; }
+       status: "completed", conclusion: "success"}] | unique)}' "$F/rows" > "$F/actions_runs_head_sha_${HEAD}_per_page_100${N:+.$N}"; }
+# ci_run STATUS CONCLUSION: add to the listing a ci run of the pull request on the head without check runs
+ci_run(){ jq --arg s "$1" --arg c "$2" '.workflow_runs += [{check_suite_id: 4242, name: "ci", path: ".github/workflows/ci.yml",
+    event: "pull_request", status: $s, conclusion: (if $c == "-" then null else $c end)}]' \
+    "$F/actions_runs_head_sha_${HEAD}_per_page_100" > "$F/x" && mv "$F/x" "$F/actions_runs_head_sha_${HEAD}_per_page_100"; }
 label(){ printf '[{"event":"labeled","label":{"name":"km:ready"},"actor":{"login":"%s","type":"User"},"performed_via_github_app":null}]\n' "$1" > "$F/issues_9_events"; }
 doc(){ printf -- '---\ntype: note\ntitle: "T"\nstatus: accepted\naudience: internal\napproval: %s\n---\nbody\n' "$1" > "$F/git_blobs_$BLOB"; }
 run(){ out="$(cd "$T" && PATH="$T/bin:$PATH" km automerge o/r 9 --wait 0 "$@" 2>&1)"; rc=$?; }
@@ -166,6 +170,12 @@ blocks "the tip's ci.yml blob unreadable: no merge" "the ci.yml of the default b
 # review of the delta: runs of other pull requests, dispatched runs, same-second changes, SVG, dot files
 setup 81; checks "ci validate completed failure" "ci@other validate completed success"
 blocks "a passing ci of another run on the same commit does not hide this one's failure" "the ci check validate is fail, not pass"
+setup 81b; checks "ci@other validate completed success"; ci_run completed action_required
+blocks "another run's pass does not hide this pull request's ci run waiting for approval" "ci has not finished on the head or waits for a person's approval"
+setup 81c; checks "ci@other validate completed success"; ci_run queued -
+blocks "another run's pass does not hide a queued ci run of the pull request" "ci has not finished on the head"
+setup 81d; checks "ci@other validate completed success"; ci_run completed success; run
+[ "$rc" = 0 ] && ok "a completed ci run without check runs of its own is no pending row" || no "completed ci run ($out)"
 setup 82; EVENT=workflow_dispatch checks "ci validate completed success"
 blocks "a dispatched ci run is not the pull request's" "a ci check on the head comes from a run that is not the pull request's"
 setup 84; twofiles product/a_media/figure.svg; run; [ "$rc" = 0 ] && ok "an SVG beside the page counts as media (never rendered by CI or the bot)" || no "svg beside page ($out)"
