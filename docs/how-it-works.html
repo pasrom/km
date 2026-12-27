@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>km: overview</title>
+<title>km: how it works</title>
 <style>
 :root{
   --bg:#f8f8f4; --panel:#fff; --ink:#172e35; --soft:#496166; --rule:#cddbd6;
@@ -203,7 +203,7 @@ svg.page{display:block;width:100vw;height:100vh;background:var(--bg)}
   </div>
   <div class="abs step U" style="left:870px;top:402px;width:305px">
     <h3><span class="n"><em>6</em></span>Check<span class="tag"><svg class="ico"><use href="#i-u"/></svg>AUTO</span></h3>
-    <p>Header, links, secrets and sign-off,<br>at every saved change and pull request.</p>
+    <p>Header, links and secrets at each commit.<br>In a pull request also the sign-off.</p>
   </div>
   <div class="abs step P" style="left:1068px;top:160px;width:237px;height:88px">
     <h3><span class="n"><em>7</em></span>Merge<span class="tag"><svg class="ico"><use href="#i-p"/></svg>MAINTAINER</span></h3>
@@ -212,7 +212,7 @@ svg.page{display:block;width:100vw;height:100vh;background:var(--bg)}
   </div>
   <div class="abs step U" style="left:1190px;top:402px;width:187px">
     <h3><span class="n"><em>8</em></span>Publish<span class="tag"><svg class="ico"><use href="#i-u"/></svg></span></h3>
-    <p>Listed in its folder.<br>In the feed for AI tools.</p>
+    <p>Listed in its folder.<br>If accepted, in the feed for AI tools.</p>
   </div>
   <div class="abs step U" style="left:1397px;top:402px;width:175px">
     <h3><span class="n"><em>9</em></span>Every week<span class="tag"><svg class="ico"><use href="#i-u"/></svg></span></h3>
@@ -235,7 +235,7 @@ svg.page{display:block;width:100vw;height:100vh;background:var(--bg)}
       <h4>Ask</h4>
       <p>An answer with its sources, or a plain "nothing found".</p>
       <div class="say mono">/km What do we know<br>about the coffee<br>machine?</div>
-      <ul><li>also reads open pull requests</li><li>@all asks every connected brain</li></ul>
+      <ul><li>also reads open pull requests</li><li>also asks connected brains</li></ul>
       <div class="foot"><div class="who"><span class="a"><svg class="ico"><use href="#i-a"/></svg>AI</span>searches, reads, cites</div></div>
     </div>
     <div class="card">
@@ -249,14 +249,14 @@ svg.page{display:block;width:100vw;height:100vh;background:var(--bg)}
       <h4>Check</h4>
       <p>Rules and links by code. Facts by AI.</p>
       <div class="say mono">/km lint<br>/km review lamp</div>
-      <ul><li>runs at every saved change</li><li>a changed source is reported</li></ul>
+      <ul><li>rules also run at each commit</li><li>a changed source is reported</li></ul>
       <div class="foot"><div class="who"><span class="u"><svg class="ico"><use href="#i-u"/></svg>AUTO</span>+<span class="a"><svg class="ico"><use href="#i-a"/></svg>AI</span></div></div>
     </div>
     <div class="card">
       <h4>Approve</h4>
       <p>Sign a page off. See what waits for a person.</p>
       <div class="say mono">/km approve lamp<br>/km queue</div>
-      <ul><li>/km pr prepares the pull request</li></ul>
+      <ul><li>/km pr prepares the pull request</li><li>bot-approved pages stay in review after the merge</li></ul>
       <div class="foot"><span class="opt"><b>opt-in</b> approval bot</span><span class="opt"><b>on request</b> km dashboard</span></div>
     </div>
     <div class="card">
@@ -285,10 +285,10 @@ svg.page{display:block;width:100vw;height:100vh;background:var(--bg)}
   <!-- technical strip -->
   <div class="abs tech">
     <div class="t0">Under the hood</div>
-    <div><b>Markdown files in git</b><span>A brain holds pages, no km code.</span></div>
-    <div><b>Checks without AI</b><span>Same km version on your PC and the server.</span></div>
+    <div><b>Markdown files in git</b><span>The km program itself is not in the brain.</span></div>
+    <div><b>Checks without AI</b><span>Your PC uses the server's km, or warns you.</span></div>
     <div><b>GitHub Actions</b><span>Test each change, build the feed, weekly run.</span></div>
-    <div><b>Pinned version</b><span>A brain runs one fixed km release.</span></div>
+    <div><b>Pinned version</b><span>A brain names the exact km its checks run.</span></div>
   </div>
 
 </div>
