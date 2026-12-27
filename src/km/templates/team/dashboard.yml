@@ -19,7 +19,13 @@ name: dashboard
 # run per push to main. A run is two jobs, 2 billed minutes at the measured durations (build about 30 s,
 # publish about 6 s, each job rounded up to a minute). Where GitHub has not yet computed the open pull
 # requests' merge states, as right after a merge, build waits 60 s once or twice: 3 or 4 billed minutes.
-# A state GitHub never computes costs every run both waits.
+# A state GitHub never computes costs every run both waits. In a private repository the schedule alone can
+# use more than GitHub Free includes a month (km's README has the numbers); a self-hosted runner
+# (`runner:` in schema.local.yaml) is not billed.
+# While the workflow is off, the Actions list still shows up to 52 skipped runs a weekday: expected, since a
+# schedule cannot read a variable, and free, since a skipped run starts no runner.
+# A merge made with GITHUB_TOKEN, automerge's default, starts no push run, so the data follows at the next
+# scheduled run; automerge with its App (the repository variable KM_AUTOMERGE_APP) starts one.
 # Anybody with write access can also write the branch km-dashboard, and a ruleset that covers every
 # branch blocks the force-push: exempt the branch, or leave it uncovered.
 
