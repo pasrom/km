@@ -230,6 +230,7 @@ setup 24; doc human; run --github-output "$T/out24"
 body="$(sed -n 's/^comment=//p' "$T/out24" | base64 -d 2>/dev/null || sed -n 's/^comment=//p' "$T/out24" | base64 -D)"
 { head -1 <<<"$body" | grep -qx '<!-- km:automerge -->' && grep -q '^"the label does not count without a person: set by its author, and product/a.md is at level human"$' <<<"$body" \
   && grep -qx 'merge=' "$T/out24"; } && ok "the comment starts with the marker and quotes each reason" || no "comment ($body)"
+grep -q "^It checks again when ci passes on a new push, " <<<"$body" && ok "the comment says that a passing ci starts the next check" || no "comment, next check ($body)"
 # a pending check other than ci is waited for, then the merge goes ahead
 setup 25; N=1 checks "ci validate completed success" "review-request-guide guide in_progress -"
 out="$(cd "$T" && PATH="$T/bin:$PATH" kmpy -c 'import sys, km.automerge as a; a.EVERY = 0; sys.argv = ["km automerge", "o/r", "9", "--wait", "5"]; sys.exit(a.main())' 2>&1)"; rc=$?
@@ -276,7 +277,7 @@ setup 31; act ""; { [ "$rc" = 0 ] && ! writes | grep -q "^PUT" && writes | grep 
 setup 32; sed -i.bak 's/"merged":false/"merged":true/; s/"state":"open"/"state":"closed"/' "$F/pulls_9"; act 1
 [ "$rc" = 0 ] && [ -z "$(writes)" ] && ok "act on a pull request another run merged writes nothing" || no "act merged already ($out; $(writes))"
 setup 33; sed -i.bak "s/\"sha\":\"$HEAD\"/\"sha\":\"$OTHER\"/" "$F/pulls_9"; act 1
-{ [ "$rc" = 0 ] && ! writes | grep -q "^PUT" && writes | grep -q "changed after it was checked"; } \
+{ [ "$rc" = 0 ] && ! writes | grep -q "^PUT" && writes | grep -q "changed after it was checked. It checks again when ci passes on a new push, "; } \
   && ok "act does not merge when the head moved after decide" || no "act head moved ($out; $(writes))"
 setup 34; printf '{"object":{"sha":"%s"}}\n' "$OTHER" > "$F/git_ref_heads_main"; act 1
 { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act does not merge when the default branch moved after decide" || no "act tip moved ($out; $(writes))"
