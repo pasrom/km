@@ -1629,18 +1629,23 @@ need(gate in b["if"] and gate in p["if"], f"both jobs gated ({b['if']}; {p['if']
 def ev(expr, ctx):
     expr = expr.strip().removeprefix("${{").removesuffix("}}")
     py = re.sub(r"\b(?:github|vars|needs)(?:\.[A-Za-z_]+)+", lambda m: repr(ctx.get(m.group(0), "")), expr)
-    return eval(py.replace("&&", " and ").replace("||", " or ").replace("!=", "<>").replace("!", " not ").replace("<>", "!="))
+    return eval(py.replace("&&", " and ").replace("||", " or ").replace("!=", "<>").replace("!", " not ").replace("<>", "!="),
+                {"format": lambda s, *a: s.format(*a)})
 group = lambda c: "dashboard-" + str(ev(d["concurrency"]["group"].removeprefix("dashboard-"), c))
 on_ = {"vars.KM_DASHBOARD": "1"}
-push = on_ | {"github.event_name": "push", "github.ref_name": "main", "github.event.repository.default_branch": "main", "github.run_id": "11"}
-sched = on_ | {"github.event_name": "schedule", "github.ref_name": "main", "github.run_id": "12"}   # its event names no default branch
-here = on_ | {"github.event_name": "workflow_dispatch", "github.ref_name": "main", "github.event.repository.default_branch": "main", "github.run_id": "13"}
-off = here | {"github.ref_name": "topic", "github.run_id": "14"}
-need([group(c) for c in (push, sched, here, off)] == ["dashboard-queue"] * 3 + ["dashboard-14"], "one queue; a run by hand on another branch in a group of its own")
-need([bool(ev(b["if"], c)) for c in (push, sched, here, off)] == [True, True, True, False], "build: every run on the default branch, not a run by hand on another")
+push = on_ | {"github.event_name": "push", "github.ref": "refs/heads/main", "github.ref_name": "main", "github.event.repository.default_branch": "main", "github.run_id": "11"}
+sched = on_ | {"github.event_name": "schedule", "github.ref": "refs/heads/main", "github.ref_name": "main", "github.run_id": "12"}   # its event names no default branch
+here = on_ | {"github.event_name": "workflow_dispatch", "github.ref": "refs/heads/main", "github.ref_name": "main", "github.event.repository.default_branch": "main", "github.run_id": "13"}
+off = here | {"github.ref": "refs/heads/topic", "github.ref_name": "topic", "github.run_id": "14"}
+tag = here | {"github.ref": "refs/tags/main", "github.run_id": "15"}   # a tag named like the default branch
+side = push | {"github.event.repository.default_branch": "trunk", "github.run_id": "16"}   # a main beside the default branch
+need([group(c) for c in (push, sched, here)] == ["dashboard-queue"] * 3, "one queue")
+need([group(c) for c in (off, tag, side)] == ["dashboard-14", "dashboard-15", "dashboard-16"], "a run on another branch or a tag in a group of its own")
+need([bool(ev(b["if"], c)) for c in (push, sched, here, off, tag, side)] == [True] * 3 + [False] * 3, "build: every run on the default branch, none on another or a tag")
 need(not any(ev(b["if"], c | x) for c in (push, sched) for x in ({"vars.KM_DASHBOARD": ""}, {"vars.KM_DASHBOARD": "0"}, {"vars.KM_BOTS_OFF": "1"})), "build off until KM_DASHBOARD=1 and while KM_BOTS_OFF=1")
 built = {"needs.build.outputs.go": "true", "needs.build.outputs.default": "main"}
-need([bool(ev(p["if"], c | built)) for c in (push, sched, here, off)] == [True, True, True, False], "publish: the default branch as build read it, also on schedule")
+need([bool(ev(p["if"], c | built)) for c in (push, sched, here, off, tag)] == [True] * 3 + [False] * 2, "publish: the default branch as build read it, also on schedule, not a tag of its name")
+need([bool(ev(p["if"], c | built | {"needs.build.outputs.default": "trunk"})) for c in (sched | {"github.ref": "refs/heads/trunk"}, side)] == [True, False], "publish: a default branch of another name on schedule, not the main beside it")
 need(not any(ev(p["if"], sched | built | x) for x in ({"needs.build.outputs.go": "false"}, {"needs.build.outputs.default": ""}, {"vars.KM_BOTS_OFF": "1"})), "publish needs go and a default branch")
 need(set(b["permissions"].values()) == {"read"}, f"build reads only {b['permissions']}")
 need(p["permissions"] == {"contents": "write"} and p["needs"] == "build", f"publish {p['permissions']}")
