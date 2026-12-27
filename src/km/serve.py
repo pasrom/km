@@ -49,7 +49,8 @@ def main() -> int:
             continue
         if not fm or fm.get("status") != SERVED_STATUS:
             continue
-        audience = with_aliases(fm).get("audience", INTERNAL_AUDIENCE)   # as km validate and the levels read it
+        aliased = with_aliases(fm)   # as km validate and the levels read it; `date` is the base schema's own alias
+        audience, updated = aliased.get("audience", INTERNAL_AUDIENCE), aliased.get("timestamp")
         if audience not in ALLOWED_AUDIENCE:
             skipped_bad_audience += 1
             continue
@@ -61,7 +62,7 @@ def main() -> int:
             "audience": audience,
             "language": fm.get("language"),
             "ticket": fm.get("ticket"),
-            "updated": str(fm.get("timestamp")) if fm.get("timestamp") is not None else None,
+            "updated": str(updated) if updated is not None else None,
             "body": re.sub(r"<!--.*?-->", "", body, flags=re.S).strip(),   # HTML comments never ship
         })
 
