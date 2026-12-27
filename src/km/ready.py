@@ -380,7 +380,8 @@ def main() -> int:
                                  description=f"Whether a pull request's {LABEL} label counts (the review queue).")
     ap.add_argument("repo", metavar="OWNER/NAME")
     ap.add_argument("number", metavar="NUMBER")
-    ap.add_argument("--head", metavar="SHA", help="the head commit the queue saw; another head does not count")
+    ap.add_argument("--head", metavar="SHA", help="the head commit the queue saw: where the levels decide (the author, a bot or an app set the label), another head does "
+                                                 "not count; another person's label counts at any head")
     args = ap.parse_args()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo) or not args.number.isdigit():
         ap.error("OWNER/NAME and a pull request NUMBER")

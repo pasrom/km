@@ -392,7 +392,7 @@ def _docs(given: list[str]) -> list[str] | str:
 def main() -> int:
     ap = argparse.ArgumentParser(prog="km cites", description="Compare the files docs cite with local copies.")
     sub = ap.add_subparsers(dest="action", required=True)
-    chk = sub.add_parser("check", help="report each cited file as current, stale or unchecked; writes nothing")
+    chk = sub.add_parser("check", help="report each cited file as current, stale, unchecked or invalid; writes nothing")
     chk.add_argument("docs", nargs="*", help="docs to check (default: every doc)")
     add_copy_args(chk, required=True)
     a = ap.parse_args()
