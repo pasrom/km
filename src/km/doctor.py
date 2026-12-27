@@ -571,8 +571,8 @@ def check_runner(root: Path) -> tuple[str, bool] | None:
     if elsewhere := [n for n, t in texts.items() if runner.labels(t) - {label} and not (n == "ci.yml" and ci_on)]:
         report("note", f"{' and '.join(elsewhere)} run{'s' * (len(elsewhere) == 1)} on another runner than the brain's, {label} "
                        f"(`runner:` in schema.local.yaml, else {runner.DEFAULT})",
-               "run `km upgrade`; a file it leaves (one the brain changed, or a label of ci.yml or staleness.yml "
-               "without the setting) takes the setting or a hand edit")
+               "run `km upgrade`; it leaves a workflow the brain changed, which takes a hand edit, and a label of ci.yml "
+               "or staleness.yml without the setting, which takes the setting")
     isolated = "use ephemeral, isolated runners only, one job per fresh machine (km's README, \"Running on your own runners\")"
     if label != runner.DEFAULT:
         report("note", f"the team workflows run on the runner {label} (schema.local.yaml; bump-mounted-pins reads "
