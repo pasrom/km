@@ -192,8 +192,9 @@ def regenerate(check: bool = False, create: bool = False, stage: bool = True) ->
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="km gen-index", allow_abbrev=False,
-                                 description="Regenerate the '## Documents' list in every _index.md, creating a missing one, and the "
-                                             "mounted-repositories table in CONVENTIONS.md.")
+                                 description="Refresh the generated '## Documents' lists in _index.md and the mounted-repositories table in "
+                                             "CONVENTIONS.md. An index without that heading is left alone. In a brain with a generated "
+                                             "list, a folder with something to list and no _index.md gets one.")
     ap.add_argument("--check", action="store_true", help="write nothing; exit 1 if an _index.md or CONVENTIONS.md would change")
     check = ap.parse_args().check
     # under pre-commit, staging would go to the hook's temporary index on a `git commit <paths>`: the
