@@ -171,12 +171,12 @@ query($owner:String!,$name:String!,$page:Int!,$cursor:String){
 }
 """
 
-# the merge states alone, of the pull requests QUERY reads (the same order): 1 point of GitHub's GraphQL
-# budget, where a page of QUERY costs 27
+# the merge states alone, of the pull requests QUERY reads (the same order, at most the 100 GitHub gives a
+# page): 1 point of GitHub's GraphQL budget, where a page of QUERY costs 27
 MERGE_STATES = f"""
 query mergeStates($owner:String!,$name:String!){{
   repository(owner:$owner,name:$name){{
-    pullRequests(states:OPEN,first:{PAGE * MAX_PAGES},orderBy:{{field:CREATED_AT,direction:ASC}}){{nodes{{number mergeable}}}}
+    pullRequests(states:OPEN,first:{min(100, PAGE * MAX_PAGES)},orderBy:{{field:CREATED_AT,direction:ASC}}){{nodes{{number mergeable}}}}
   }}
 }}
 """
