@@ -27,7 +27,8 @@ jobs:
         with:
           fetch-depth: 0          # full history so source-pin (path.md@hash) checks can see blobs
       - uses: pasrom/km@<KM_SHA> # <KM_VERSION>, installs the km CLI at that commit
-      # A pull request, or a dispatched run on its branch, also needs every doc it changes signed off;
+      # A pull request, or a dispatched run on its branch, also needs every doc it changes signed off, or
+      # in review with its AI review recorded where a person signs off (green does not mean signed off);
       # a dispatched run checks against the default branch, as a workflow opens its pull requests there.
       - name: validate frontmatter + gate + index completeness
         env:

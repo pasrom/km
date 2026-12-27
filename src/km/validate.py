@@ -1164,7 +1164,8 @@ def main() -> int:
                                  description="Validate the brain's docs; with FILEs only those (pre-commit).")
     ap.add_argument("files", nargs="*", metavar="FILE", help="files to check (others are skipped); none: the whole repo")
     ap.add_argument("--signoff-since", metavar="BASE",
-                    help="also require a sign-off on every doc changed since the merge base with BASE (a pull request's check)")
+                    help="also require a sign-off on every doc changed since the merge base with BASE (a pull request's check); "
+                         "a doc a person signs off may wait in review with its AI review in reviewed_by")
     args = ap.parse_args()
     given = args.files
     if _fatal:
