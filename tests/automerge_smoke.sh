@@ -120,6 +120,12 @@ mv "$F/pr-checks-elsewhere" "$F/commits_${HEAD}_check-runs_per_page_100"
 blocks "the checks of exactly the judged head count, not another commit's" "no passing ci check on the head"
 setup 12; touch "$F/commits_${HEAD}_check-runs_per_page_100.fail"; blocks "unreadable checks do not merge" "its checks could not be read"
 setup 13; sed -i.bak 's/"draft":false/"draft":true/' "$F/pulls_9"; blocks "a draft does not merge" "it is a draft"
+setup 13b; sed -i.bak 's/"labels":\[{"name":"km:ready"}\]/"labels":[{"name":"km:ready"},{"name":"km:blocked"}]/' "$F/pulls_9"
+blocks "km:blocked beside km:ready does not merge" "it is labelled km:blocked$"
+setup 13c; sed -i.bak 's/"labels":\[{"name":"km:ready"}\]/"labels":[{"name":"km:ready"},{"name":"km:needs-human"}]/' "$F/pulls_9"; run
+[ "$rc" = 0 ] && ok "km:needs-human beside km:ready is no stop by itself" || no "needs-human ($out)"
+setup 13d; cp "$F/pulls_9" "$F/pulls_9.4"; sed -i.bak 's/"labels":\[{"name":"km:ready"}\]/"labels":[{"name":"km:ready"},{"name":"km:blocked"}]/' "$F/pulls_9.4"
+blocks "km:blocked applied while it was read does not merge" "the head, the base, the body, the reviews or the label changed while it was read"
 setup 14; sed -i.bak 's/"ref":"main"/"ref":"feature"/' "$F/pulls_9"; blocks "a base other than main does not merge" "its base is feature, not the default branch main"
 setup 15; echo '[{"event":"base_ref_changed"}]' > "$F/issues_9_timeline_per_page_100"
 blocks "a pull request whose base was changed does not merge" "its base was changed after it was opened"
@@ -266,6 +272,9 @@ setup 34; printf '{"object":{"sha":"%s"}}\n' "$OTHER" > "$F/git_ref_heads_main";
 { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act does not merge when the default branch moved after decide" || no "act tip moved ($out; $(writes))"
 setup 35; sed -i.bak 's/"labels":\[{"name":"km:ready"}\]/"labels":[]/' "$F/pulls_9"; act 1
 { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act does not merge when the label went after decide" || no "act label gone ($out; $(writes))"
+setup 35b; sed -i.bak 's/"labels":\[{"name":"km:ready"}\]/"labels":[{"name":"km:ready"},{"name":"km:blocked"}]/' "$F/pulls_9"; act 1
+{ [ "$rc" = 0 ] && ! writes | grep -q "^PUT" && writes | grep -q "changed after it was checked"; } \
+  && ok "act does not merge when km:blocked was applied after decide" || no "act blocked ($out; $(writes))"
 setup 36; sed -i.bak 's/"draft":false/"draft":true/' "$F/pulls_9"; act 1
 { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act does not merge a pull request turned into a draft after decide" || no "act draft ($out; $(writes))"
 setup 37; touch "$F/pulls_9_merge.fail"; act 1

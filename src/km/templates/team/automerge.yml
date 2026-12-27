@@ -52,7 +52,8 @@ name: automerge
 # the default branch, and km reads the pull request from the API as data. Three jobs: resolve finds
 # the pull request, decide installs km at the commit the default branch's ci.yml pins and holds a
 # read-only token, act alone can write and runs no km: it reads the pull request and the default
-# branch again and merges only while head, base, draft state and label are what decide judged.
+# branch again and merges only while head, base, draft state and labels are what decide judged
+# (km:ready still set, km:blocked not).
 #
 # Known limits: a km:ready label applied by a workflow with GITHUB_TOKEN starts no run (that token's
 # events start no workflow); the next ci completion or a run by hand judges it. Without the App, a
@@ -399,7 +400,8 @@ jobs:
                      | $r == null or ($r.id | tostring) != $id or $r.state != "APPROVED" or (($r.body // "") | test("\\S")))] | length')" \
             || { echo "::notice::could not read the reviews of #$PR again: nothing merged"; exit 0; }
           if [ "$tip" != "$TIP" ] || [ "$asked" != 0 ] || [ "$stale" != 0 ] || ! jq -e --arg h "$HEAD" --arg b "$DEFAULT" '.state == "open"
-              and .draft == false and .head.sha == $h and .base.ref == $b and any(.labels[]?; .name == "km:ready")' <<<"$pr" >/dev/null; then
+              and .draft == false and .head.sha == $h and .base.ref == $b and any(.labels[]?; .name == "km:ready")
+              and (any(.labels[]?; .name == "km:blocked") | not)' <<<"$pr" >/dev/null; then
             echo "::notice::the head, the base, the reviews or the label changed after the check: nothing merged"
             post "$marker"$'\n'"Not merged by the automerge workflow: the head, the default branch, the reviews or the label changed after it was checked. It checks again when ci completes on a new push, when \`km:ready\` is applied again, or when it is run by hand."
             exit 0

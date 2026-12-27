@@ -20,6 +20,8 @@ condition holds:
   of it the tip descends from, the default branch having changed since no path of the pull request
   and no control file (km.signoff); a check run of
   that name by any other App or by a workflow does not count;
+- it is not labelled `km:blocked` (the label a person sets to stop a merge; the queue ranks it above
+  `km:ready`);
 - the last `Last reviewed: <sha>` line of its body names the full head commit (the AI review's marker,
   `/km pr`); waived only where --signoff-app's km/signoff check signs off every changed doc, none at
   level ai: each person approved the very text at the head (km.signoff), so the marker adds nothing;
@@ -59,6 +61,7 @@ from km.ready import BASE_CHANGES, LABEL, MAX_FILES, SHA, base_schema, control, 
 from km.signoff import CHECK as SIGNOFF_CHECK, judged_for, live_reasons, reviews_of, signed_rows
 
 MARKER = "<!-- km:automerge -->"   # the workflow's own comment starts with it
+BLOCKED = "km:blocked"             # a person's stop: no merge while it is set, whatever else holds
 CI_PATH = ".github/workflows/ci.yml"   # km's ci workflow, whose passing check a merge needs
 CI_JOB = "validate"                    # its job that runs the sign-off check
 LAST_REVIEWED = re.compile(r"(?m)^[ \t]*Last reviewed:(.*)$")
@@ -268,6 +271,8 @@ def decide(repo: str, number: str, own: str, wait: float, expect_tip: str | None
     if not out["labelled"]:
         why.append(f"it is not labelled {LABEL}")
         return out
+    if BLOCKED in (pr.get("labels") or []):
+        why.append(f"it is labelled {BLOCKED}")
     if pr.get("draft") is not False:
         why.append("it is a draft")
     if pr.get("base") != default:
@@ -339,7 +344,9 @@ def decide(repo: str, number: str, own: str, wait: float, expect_tip: str | None
     again = pull(repo, number)
     if again is None or tip(repo, default) != t \
             or any(again.get(k) != pr.get(k) for k in ("state", "draft", "base", "head", "body")) \
-            or LABEL not in (again.get("labels") or []) or requested_changes(repo, number) != asked:
+            or LABEL not in (again.get("labels") or []) \
+            or (BLOCKED in (again.get("labels") or [])) != (BLOCKED in (pr.get("labels") or [])) \
+            or requested_changes(repo, number) != asked:
         why.append("the head, the base, the body, the reviews or the label changed while it was read")
     elif signers and ((live := reviews_of(repo, number)) is None or live_reasons(signers, live)):
         why.append("a review a sign-off rests on changed while it was read")
