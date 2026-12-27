@@ -1614,6 +1614,7 @@ km init "$DB" --team --name D --desc d --initials DD --folder d=D >/dev/null
   && ok "init --team writes dashboard.yml as shipped, with no km pin of its own (it installs the one ci.yml pins)" || no "init dashboard.yml ($(diff "$DB/$DW" "$RT/dashboard.yml" | head -5))"
 kmpy - "$DB/$DW" <<'PY' && ok "dashboard: push to main, every 15 minutes on weekdays, by hand; off until KM_DASHBOARD=1 and while KM_BOTS_OFF=1; one queue; a read-only km job and a publish job with the only write token and no km" || no "dashboard workflow shape"
 import re, sys, yaml
+import km.dashboard as km
 d = yaml.safe_load(open(sys.argv[1]))
 on, jobs = d[True], d["jobs"]
 need = lambda c, m: c or sys.exit(f"dashboard: {m}")
@@ -1651,6 +1652,11 @@ need(set(b["permissions"].values()) == {"read"}, f"build reads only {b['permissi
 need(p["permissions"] == {"contents": "write"} and p["needs"] == "build", f"publish {p['permissions']}")
 uses = lambda j: [s.get("uses", "").split("@")[0] for s in j["steps"]]
 runs = lambda j: "\n".join(s.get("run", "") for s in j["steps"])
+with_ = lambda j, action: [s.get("with") or {} for s in j["steps"] if s.get("uses", "").startswith(action + "@")]
+need([w.get("persist-credentials") for w in with_(b, "actions/checkout")] == [False, False], "no checkout of build leaves its token in .git/config")
+need([w.get("if-no-files-found") for w in with_(b, "actions/upload-artifact")] == ["error"], "a missing dashboard.json fails build")
+wait = (km.MERGE_WAITS + 1) * km.TIMEOUT + km.MERGE_WAITS * km.MERGE_WAIT   # --wait-mergeable at its longest
+need(b["timeout-minutes"] * 60 >= wait + 300, f"build's timeout leaves 5 minutes beside km's longest wait of {wait} s")
 need("./.km-action" in uses(b) and not any(u.startswith("pasrom/km") for u in uses(b)), "km from ci.yml's pin, through km's action at that commit")
 need("./.km-action" not in uses(p) and "actions/checkout" not in uses(p), f"no km and no checkout in publish {uses(p)}")
 need(" km " not in f" {runs(p)} ".replace("\n", " ").replace("km-dashboard", "").replace("km dashboard --all --json at", ""), "publish runs no km")
@@ -1660,6 +1666,7 @@ step = next(s for s in b["steps"] if s.get("run", "").startswith("km dashboard")
 need(step["run"].startswith("km dashboard --all --json") and step["env"].get("KM_MAINTAINERS") == "${{ vars.KM_MAINTAINERS }}", "km dashboard --all --json, KM_MAINTAINERS handed over")
 need(" --wait-mergeable " in step["run"], "km waits for the merge states GitHub has not computed yet")
 push = p["steps"][-1]
+need(-1 < push["run"].find('echo "::add-mask::$auth"') < push["run"].find(" push "), "the encoded token masked in the log before the push")
 need(push["env"].get("GIT_CONFIG_GLOBAL") == "/dev/null" and push["env"].get("GIT_CONFIG_NOSYSTEM") == "1", "no global or system git config in the push step")
 PY
 km init "$F/dash-r" --team --name D --desc d --initials DD --folder d=D --runner my-runner >/dev/null
@@ -1681,7 +1688,7 @@ rm -rf "$F/dash-r" "$F/dash-own"
 
 # the steps of the build job, run with a stand-in gh, km and km's Python
 step(){ kmpy -c 'import sys, yaml; print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["build"]["steps"] if s.get("id") == sys.argv[2] or s.get("name") == sys.argv[2]))' "$DB/$DW" "$1" > "$F/dash-$1.sh"; }
-step pin; step ready; step "check state per open pull request"
+step pin; step ready; step "check state per open pull request"; step "km dashboard --all --json"
 DF="$F/dash-fake"; mkdir -p "$DF/bin" "$DF/rt/km-bin" "$DF/rt/km-venv/bin" "$DF/data"
 cat > "$DF/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -1720,6 +1727,9 @@ out="$(dstep ready)"; { grep -qx "go=false" "$DF/out" && out_has "no people map"
 cp "$DB/schema.local.yaml" "$F/dash-schema"; printf 'people:\n  alice: AA\n' >> "$DB/schema.local.yaml"
 out="$(dstep ready)"; grep -qx "go=true" "$DF/out" && ok "dashboard: with a people map it publishes" || no "dashboard ready ($out)"
 cp "$F/dash-schema" "$DB/schema.local.yaml"
+printf '#!/usr/bin/env bash\necho "km $*: asking again in 60 s" >&2\necho "[]"\n' > "$DF/bin/km"; chmod +x "$DF/bin/km"
+out="$(dstep "km dashboard --all --json")"; { [ "$(cat "$DB/pages.json")" = "[]" ] && out_has "^km dashboard --all .*asking again"; } \
+  && ok "dashboard: what km says while it waits goes to the log, not into pages.json" || no "dashboard pages.json ($out; $(cat "$DB/pages.json"))"
 printf '[{"number":7,"head":{"sha":"s7"}},{"number":8,"head":{"sha":"s8"}}]' > "$DF/data/repos_o_b_pulls.json"
 printf '{"check_runs":[{"name":"validate","status":"completed","conclusion":"success"},{"name":"approve","status":"completed","conclusion":"action_required"},{"name":"lint","status":"in_progress","conclusion":null},{"name":"x","status":"completed","conclusion":"skipped"}]}' > "$DF/data/repos_o_b_commits_s7_check-runs.json"
 printf '{"statuses":[{"context":"ext","state":"failure"},{"context":"ok","state":"success"}]}' > "$DF/data/repos_o_b_commits_s7_status.json"
