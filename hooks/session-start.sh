@@ -3,7 +3,8 @@
 # that copy up to the upstream brain (`km sync --quiet --max-age 15m`): a clean default branch is
 # fast-forwarded, everything else is only reported. What it prints reaches Claude as context, so it
 # prints only what changed or needs attention. It never fails the session: outside a brain, without
-# git, uv or Python, without network, or within 15 minutes of the last sync it exits 0 in silence.
+# git, uv or Python, or within 15 minutes of the last sync it exits 0 in silence. Without network it
+# compares with the last fetch and is silent only where that leaves nothing to report.
 set -u
 mins=15                                                                  # at most one sync this often
 dir="${CLAUDE_PROJECT_DIR:-$PWD}"
