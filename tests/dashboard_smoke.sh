@@ -157,7 +157,7 @@ cat > "$T/wbin/gh" <<'GH'
 state="$(head -1 "$FAKE/states")"
 case "$*" in
   "api user"*) echo user >> "$FAKE/asked"; echo alice;;
-  *mergeStates*) echo states >> "$FAKE/asked"; [ "$state" != down ] || exit 1
+  *mergeStates*) echo states >> "$FAKE/asked"; printf '%s\n' "$*" > "$FAKE/query"; [ "$state" != down ] || exit 1
     printf '{"data":{"repository":{"pullRequests":{"nodes":[{"number":109,"mergeable":"MERGEABLE"},{"number":110,"mergeable":"%s"}]}}}}' "$state";;
   *pullRequests*) echo list >> "$FAKE/asked"; sed -E "s/\"mergeable\": \"[A-Z]+\"/\"mergeable\": \"$state\"/" "$FAKE/prs.json";;
   *compare*) echo compare >> "$FAKE/asked"; exit 1;;
@@ -194,6 +194,11 @@ PY
 waited MERGEABLE CONFLICTING
 out_has "exit 0 slept 0 states 1 lists 1 compared 0 note False rows 1 counted True" && ! out_has "asking again" \
   && ok "every state known at once: no wait, one small request more" || { echo "$out"; no "wait: known at once"; }
+grep -q "pullRequests(states:OPEN,first:100,orderBy:{field:CREATED_AT,direction:ASC})" "$T/fake3/query" && grep -q "nodes{number mergeable}" "$T/fake3/query" \
+  && ok "the states asked for are those of the 100 oldest open pull requests, the ones the full read takes" || { cat "$T/fake3/query"; no "wait: the query"; }
+out=$(sed 's/^MAX_PAGES = [0-9]*/MAX_PAGES = 40/' "$REPO/src/km/dashboard.py" | kmpy -c 'import sys
+d = {"__name__": "d"}; exec(sys.stdin.read(), d); print(d["PAGE"] * d["MAX_PAGES"], d["MERGE_STATES"])')
+out_has "^1000 " && out_has "first:100," && ok "with more pages read, the states are still asked for 100, GitHub's most per page" || { echo "$out"; no "wait: page size"; }
 waited UNKNOWN CONFLICTING
 out_has "exit 0 slept 60 states 2 lists 1 compared 1 note False rows 1 counted True read-after-wait True" && out_has "1 pull request conflict: asking again in 60 s" \
   && ok "unknown, then known: one wait, then everything read once, the conflict compared, the time of the data after the wait" || { echo "$out"; no "wait: unknown then known"; }
