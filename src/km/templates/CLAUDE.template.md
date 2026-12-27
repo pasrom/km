@@ -11,7 +11,7 @@ Knowledge management via the `/km` skill ([km](https://github.com/pasrom/km); in
 - **Save:** "save this", "save this as a decision", `/km save ...`
 - **Query:** "what do we know about X", `/km what is X`
 - **Update:** "update the X document", `/km update ...`
-- **Brain search:** prefix with `@<name>` or `@all` to include peer brains
+- **Brain search:** a question also covers the mounted brains; prefix it with `@<name>` for one of them, or with `@all` for the shared resources too
 - **Brain management:** `/km brain add <url>`, `/km brain list`, `/km brain remove <name>`
 
 See [CONVENTIONS.md](CONVENTIONS.md) for document structure, frontmatter schema, and naming rules.
