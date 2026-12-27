@@ -116,7 +116,7 @@ SHIPPED = {
     "team/automerge.yml": {"ecae0d6c1aa0ed2a", "5803e8303b7cf540", "5ad6d46ffa325bc7", "7af086f2b99c3493", "dde68b9c6272983a", "de0b3cc467824c05", "9ee47ce4374f2938", "c61b4233e5119f6d", "9c4ff32ba808ba4c", "ad944c61e26500de", "11e6297665ba2c16", "5ab2786f2b981a26", "b4caf938ff3b2c91", "dd239354f3800e40", "2f842c10fce229bf"},
     "team/signoff.yml": {"83224c8c9c59a912", "adf8351617ee235f"},
     "team/signoff-review.yml": {"c30cc43f8fcabb6c"},
-    "team/dashboard.yml": {"68a7438ea5133e66", "9efc38bc2424a0df"},
+    "team/dashboard.yml": {"68a7438ea5133e66", "72a7f3313d7e79fe"},
 }
 # approve-fork-ci versions that approved data endings only: the later ones approve any file but control
 # files, safe only beside km's ci and a km from 1.11.0 on, so upgrade does not widen one of these otherwise
@@ -595,7 +595,10 @@ def main() -> int:
                 if tpl == "team/dashboard.yml":
                     done.append(f"{rel} does nothing until the repository variable KM_DASHBOARD is 1: then it publishes km "
                                 f"dashboard's rows to the branch km-dashboard, once schema.local.yaml has a people map and ci.yml "
-                                f"pins km 1.28.0 or later (its header has the rest)")
+                                f"pins km 1.28.0 or later (its header has the rest); while it is off, the Actions list shows up to 52 "
+                                f"skipped runs a weekday, expected and free; once on, its schedule can use more minutes than "
+                                f"GitHub Free includes for private repositories (a self-hosted `runner:` is not billed), and a "
+                                f"merge made with GITHUB_TOKEN starts no run of it (see KM_AUTOMERGE_APP in automerge.yml)")
                 if tpl == "team/signoff.yml":
                     done.append(f"{rel} does nothing until the repository variable KM_SIGNOFF_APP_ID names its GitHub App: then a "
                                 f"person's approval on GitHub signs off the docs at level human as the check km/signoff, which "

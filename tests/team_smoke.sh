@@ -1667,8 +1667,9 @@ km init "$F/dash-r" --team --name D --desc d --initials DD --folder d=D --runner
 # km upgrade: adds it to a team brain without it, with the KM_DASHBOARD note; moves its runner on a label change;
 # replaces an earlier shipped version; leaves one the brain changed
 rm "$F/dash-r/$DW"; out="$(km upgrade --root "$F/dash-r" 2>&1)"
-{ [ "$(grep -c 'runs-on: my-runner$' "$F/dash-r/$DW")" = 2 ] && out_has "added $DW" && out_has "does nothing until the repository variable KM_DASHBOARD is 1"; } \
-  && ok "upgrade adds dashboard.yml to a team brain that lacks it, on its runner, saying it is off until KM_DASHBOARD=1" || no "upgrade adds dashboard ($out)"
+{ [ "$(grep -c 'runs-on: my-runner$' "$F/dash-r/$DW")" = 2 ] && out_has "added $DW" && out_has "does nothing until the repository variable KM_DASHBOARD is 1" \
+  && out_has "skipped runs a weekday, expected and free" && out_has "KM_AUTOMERGE_APP in automerge.yml"; } \
+  && ok "upgrade adds dashboard.yml to a team brain that lacks it, on its runner, saying it is off until KM_DASHBOARD=1, that its skipped runs are expected and which merges start no run" || no "upgrade adds dashboard ($out)"
 printf 'runner: other-runner\n' >> "$F/dash-r/schema.local.yaml"; sed -i.bak '/^runner: my-runner$/d' "$F/dash-r/schema.local.yaml"
 out="$(km upgrade --root "$F/dash-r" 2>&1)"
 { [ "$(grep -c 'runs-on: other-runner$' "$F/dash-r/$DW")" = 2 ] && out_has "set the runner of $DW to other-runner"; } \
