@@ -335,6 +335,10 @@ for r in d.results: print(*r)' "$@" 2>&1)"; }
   printf 'runner: my-runner\n' > "$R/schema.local.yaml"
   ci ubuntu-latest my-runner; runcheck "$R"; { out_has "note ci.yml runs on another runner than the brain's, my-runner" && out_has "km upgrade"; } \
     && ok "a km workflow on another runner than the setting gets a note to run km upgrade" || no "runner mismatch ($out)"
+  ci my-runner; printf 'jobs:\n  build:\n    runs-on: ubuntu-latest\n' > "$R/.github/workflows/dashboard.yml"; runcheck "$R"
+  { out_has "note dashboard.yml runs on another runner than the brain's, my-runner" && out_has "it leaves a workflow the brain changed, which takes a hand edit"; } \
+    && ok "a dashboard.yml on another runner than the setting gets the note, a hand edit for a copy the brain changed" || no "dashboard runner mismatch ($out)"
+  rm "$R/.github/workflows/dashboard.yml"
   rm "$R/schema.local.yaml"; ci "$V"; runcheck "$R"
   { out_has "note the runs-on line of ci.yml and staleness.yml reads the variable KM_RUNNER, which GitHub does not pass to a fork's pull request run" \
     && out_has "runner: <label>" && ! out_has "another runner"; } \

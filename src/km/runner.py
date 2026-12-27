@@ -7,7 +7,8 @@ request has it (the base branch's, unless the fork changes it, a control file ap
 a person), and GitHub passes it no repository or organisation variables unless it also passes the
 secrets, so km 1.22's `${{ vars.KM_RUNNER || 'ubuntu-latest' }}` sent a fork's ci to GitHub's runners.
 km reads that variable nowhere now; `km upgrade` rewrites the line in km's ci and staleness workflows
-and says to move the variable into the setting, and `km doctor` notes a variable still set.
+and in the shipped copies (km.upgrade.SHIPPED) and says to move the variable into the setting, and
+`km doctor` notes a variable still set.
 
 Each spot the label is written into is km's: a copy rendered with any label is still km's version
 (`unrendered` puts the placeholder back before hashing). Runs without PyYAML, as km doctor does.
