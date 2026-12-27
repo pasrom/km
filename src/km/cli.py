@@ -32,7 +32,7 @@ COMMANDS = {
     "gen-index": ("km.gen_index", "regenerate the '## Documents' list in every _index.md, creating a missing one, and the ownership table in CONVENTIONS.md (--check for CI)"),
     "demote": ("km.demote", "demote served docs past review_by (--apply to write)"),
     "serve": ("km.serve", "build the served bundle under dist/served/"),
-    "promote": ("km.promote", "move a note into the brain as a review doc, or `promote stub`"),
+    "promote": ("km.promote", "create a review doc in the brain from a note, which stays as it is (--stub-source: becomes a stub); or `promote stub`"),
     "approve": ("km.approve", "sign review docs off as accepted (--by WHO)"),
     "repin": ("km.repin", "pin a doc's sources and translates to their current content (--cites: its cited files)"),
     "cite": ("km.cite", "`cite add DOC URL --file COPY`: record an external file a doc cites, by its sha256"),
