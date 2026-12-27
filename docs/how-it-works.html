@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>km: overview</title>
+<style>
+:root{
+  --bg:#f8f8f4; --panel:#fff; --ink:#172e35; --soft:#496166; --rule:#cddbd6;
+  --accent:#006b58; --code:#e0efe8; --code-ink:#075b4c; --footer:#e6ede8; --logo:#153b40;
+  --night:#102b34; --lane:#1a3a44; --night-ink:#f7faf6; --night-soft:#dce9e8; --route:#a4c1c3; --dark:#112d35;
+  --p:#ffb393; --a:#c6b7ff; --u:#70dfc0; --pw:#9c3f14; --aw:#5b43b5; --uw:#006b58;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#17282d; --panel:#1d3238; --ink:#f1f6f3; --soft:#b6cbc8; --rule:#3f5659;
+    --accent:#79dfc1; --code:#203f3c; --code-ink:#a2f1d5; --footer:#203339; --logo:#244b4c;
+    --night:#0c2028; --lane:#16323b; --pw:#ffb393; --aw:#c6b7ff; --uw:#70dfc0;
+  }
+}
+html,body{margin:0;height:100%;background:var(--bg)}
+svg.page{display:block;width:100vw;height:100vh;background:var(--bg)}
+.stage{position:relative;width:1600px;height:1000px;color:var(--ink);
+  font-family:Arial,"Liberation Sans",Verdana,sans-serif;font-size:15px;line-height:1.27}
+.stage *{box-sizing:border-box}
+.abs{position:absolute}
+.mono{font-family:"Courier New","Liberation Mono",monospace;font-weight:700}
+.ico{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* header */
+.logo{left:28px;top:20px;width:96px;height:80px;border:3px solid var(--ink);border-radius:10px;
+  font-size:50px;font-weight:800;letter-spacing:-2px;display:flex;align-items:center;justify-content:center}
+.lead{left:144px;top:17px;width:960px;font-size:24.5px;line-height:1.2;font-weight:700;letter-spacing:-.2px}
+.sub{left:144px;top:80px;width:960px;font-size:16px;color:var(--soft)}
+.legend{left:1128px;top:16px;width:444px;height:90px;border:1px solid var(--rule);border-radius:8px;
+  background:var(--panel);padding:8px 12px;display:grid;grid-template-columns:1fr 1fr;gap:5px 14px;align-content:center}
+.lg{display:flex;align-items:center;gap:8px;font-size:14.5px;white-space:nowrap}
+.sw{width:34px;height:24px;flex:none;display:flex;align-items:center;justify-content:center}
+.sw .ico{width:15px;height:15px}
+
+/* actor styles: colour + border style + icon + word */
+.P{color:var(--p);background:var(--p-bg);border:2.5px solid var(--p);border-radius:20px}
+.A{color:var(--a);background:var(--a-bg);border:2.5px dashed var(--a);border-radius:7px}
+.U{color:var(--u);background:var(--u-bg);border:5px double var(--u);border-radius:0}
+.opt{display:inline-block;border:1.5px dotted currentColor;border-radius:4px;padding:0 6px;font-size:14px;
+  line-height:1.35;background:var(--panel);color:var(--ink);white-space:nowrap}
+.opt b{font-weight:700}
+
+/* diagram */
+.dtitle{left:28px;top:117px;font-size:18px;font-weight:700}
+.dtitle span{font-weight:400;color:var(--soft)}
+.team{left:870px;top:118px;width:702px;height:24px;border:1.5px solid var(--soft);border-bottom:0;
+  border-radius:6px 6px 0 0;font-size:14.5px;text-align:center;color:var(--soft);line-height:22px}
+.lane{left:28px;width:1544px;height:118px;background:var(--band);border-radius:8px}
+.ll{left:38px;width:104px;height:118px;display:flex;flex-direction:column;justify-content:center;gap:3px;font-size:14px;line-height:1.2}
+.ll b{font-size:15.5px;display:flex;align-items:center;gap:6px;letter-spacing:.3px}
+.ll.p{color:var(--p)} .ll.a{color:var(--a)} .ll.u{color:var(--u)}
+.ll i{font-style:normal;color:var(--ink)}
+.step{height:108px;padding:7px 11px 6px;display:flex;flex-direction:column;gap:3px}
+.step.U{padding:5px 9px 4px}
+.step h3{margin:0;font-size:17px;line-height:1.2;display:flex;align-items:center;gap:7px;white-space:nowrap}
+.step h3 .n{width:23px;height:23px;border-radius:50%;background:currentColor;flex:none;display:flex;align-items:center;justify-content:center}
+.step h3 .n em{font-style:normal;font-size:14.5px;font-weight:800;color:var(--panel)}
+.step h3 .tag{margin-left:auto;font-size:14px;font-weight:700;letter-spacing:.6px;display:flex;align-items:center;gap:4px}
+.step p{margin:0;color:var(--ink);font-size:15px}
+.step q{quotes:none;font-style:italic}
+.step .opt{align-self:flex-start;margin-top:auto}
+
+.ribl{left:28px;top:552px;width:120px;font-size:14.5px;color:var(--soft);line-height:26px}
+.rib{top:552px;height:26px;font-size:14.5px;font-weight:700;line-height:23px;text-align:center;border:1.5px solid var(--ink);color:var(--ink)}
+.rib.draft{border-style:dotted;background:transparent}
+.rib.review{background:repeating-linear-gradient(135deg,transparent 0 7px,var(--rule) 7px 8.5px)}
+.rib.acc{background:var(--ink);color:var(--bg)}
+.rib.wait{background:var(--panel);border-width:3px;line-height:20px}
+.rib.wait span{background:transparent}
+.rib span{background:var(--bg);padding:0 8px}
+.rib.acc span{background:transparent}
+.loopl{left:330px;top:529px;width:368px;font-size:14.5px;color:var(--ink);text-align:right;line-height:20px}
+
+/* abilities */
+.atitle{left:28px;top:592px;font-size:18px;font-weight:700}
+.atitle span{font-weight:400;color:var(--soft)}
+.cards{left:28px;top:620px;width:1544px;height:282px;display:grid;grid-template-columns:repeat(7,1fr);gap:11px}
+.card{background:var(--panel);border:1px solid var(--rule);border-top:4px solid var(--ink);border-radius:6px;
+  padding:8px 11px 8px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.card h4{margin:0;font-size:19px;line-height:1.15}
+.card p{margin:0;font-size:15px}
+.say{white-space:nowrap;overflow:hidden;background:var(--code);border-left:3px solid var(--soft);border-radius:0 5px 5px 0;padding:5px 8px;font-size:14px;line-height:1.3}
+
+.card ul{margin:0;padding:0 0 0 15px;font-size:14.5px;color:var(--soft);line-height:1.3}
+.card .foot{margin-top:auto;display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+.who{white-space:nowrap;display:flex;gap:5px;font-size:14px;font-weight:700;align-items:center}
+.who span{display:inline-flex;align-items:center;gap:3px}
+.who .p{color:var(--p)} .who .a{color:var(--a)} .who .u{color:var(--u)}
+.who .ico{width:14px;height:14px}
+
+/* technical strip */
+.tech{left:28px;top:916px;width:1544px;height:62px;border-top:2px solid var(--ink);display:grid;
+  grid-template-columns:150px 1fr 1fr 1fr 1fr;gap:18px;align-items:center;font-size:15px}
+.tech b{display:block;font-size:15.5px}
+.tech .t0{font-size:16px;font-weight:700}
+.tech span{color:var(--soft)}
+
+.flow{fill:none;stroke:var(--line);stroke-width:2.5}
+.loop{fill:none;stroke:var(--line);stroke-width:2.5;stroke-dasharray:7 5}
+.head{fill:var(--line)}
+
+/* style shared with overview.html */
+.nightband{left:0;top:114px;width:1600px;height:474px;background:var(--night)}
+.footband{left:0;top:918px;width:1600px;height:82px;background:var(--footer);border-top:1.5px solid var(--rule)}
+.logo{display:none}
+.legend{left:1148px;top:18px;width:424px;height:80px;border:0;background:none;padding:0;gap:8px 10px}
+.lg{font-size:16px;font-weight:700}.lg .ico{width:20px;height:20px}
+.ico{stroke:none;fill:currentColor}
+.lg .P,.ll.p b svg,.ll.p b{color:var(--p)}
+.P,.A,.U{border:0;color:var(--dark)}
+.P{background:var(--p);border-radius:30px}.A{background:var(--a);border-radius:8px}.U{background:var(--u);border-radius:14px}
+.step{padding:9px 14px 8px}.step.P{padding:9px 18px 7px}.step.U{padding:9px 13px 8px}
+.step p{color:var(--dark)}.step h3 .n em{color:#fff}.step h3 .tag{font-size:13.5px;letter-spacing:.3px}.step h3 .tag .ico{width:13px;height:13px}
+.step .opt{background:transparent;color:var(--dark);border-color:var(--dark)}
+.dtitle{top:120px;color:var(--night-ink)}.dtitle span,.team{color:var(--night-soft)}
+.team{top:121px;height:21px;border-color:var(--route);line-height:19px}
+.lane{background:var(--lane);border-radius:14px}
+.ll.p b{color:var(--p)}.ll.a b{color:var(--a)}.ll.u b{color:var(--u)}.ll b .ico{width:14px;height:14px}.ll i{color:var(--night-soft)}
+.ribl,.loopl{color:var(--night-soft)}
+.rib{border-color:var(--route);color:var(--night-ink);border-radius:6px}
+.rib.review{background:repeating-linear-gradient(135deg,transparent 0 7px,#3d6069 7px 8.5px)}
+.rib span{background:var(--night)}
+.rib.wait{background:transparent;border-width:2.5px;border-color:var(--night-ink)}
+.rib.acc{background:var(--night-ink);color:var(--dark);border-color:var(--night-ink)}.rib.acc span,.rib.wait span{background:transparent}
+.atitle{top:595px;font-size:20px}.atitle span{font-size:17px}
+.cards{top:624px;height:284px}
+.card{border-top:3px solid var(--accent);border-radius:8px}
+.card .opt{border-color:var(--soft)}
+.say{background:var(--code);color:var(--code-ink);border-left:0;border-radius:6px;font-size:13.5px}
+.who .p svg{color:var(--p)}.who .a svg{color:var(--a)}.who .u svg{color:var(--u)}
+.who .p{color:var(--pw)}.who .a{color:var(--aw)}.who .u{color:var(--uw)}
+.who .ico{width:12px;height:12px}
+.tech{top:920px;height:78px;border-top:0}
+.flow,.loop{stroke:var(--route)}.loop{stroke:var(--u)}.head{fill:context-stroke}
+</style>
+</head>
+<body>
+<svg class="page" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid meet" role="img"
+     aria-label="Overview of km: the way of a piece of knowledge from telling an AI assistant to a checked, approved page, and what km can do">
+<defs>
+  <symbol id="i-p" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/></symbol>
+  <symbol id="i-a" viewBox="0 0 24 24"><path d="M12 0 24 12 12 24 0 12z"/></symbol>
+  <symbol id="i-u" viewBox="0 0 24 24"><rect x="1" y="1" width="22" height="22" rx="4"/></symbol>
+  <marker id="ah" viewBox="0 0 10 10" refX="8.500" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path class="head" d="M0 0L10 5L0 10z"/>
+  </marker>
+</defs>
+
+<foreignObject x="0" y="0" width="1600" height="1000">
+<div class="stage">
+  <div class="abs nightband"></div><div class="abs footband"></div>
+
+  <!-- header -->
+  <div class="abs logo">km</div>
+  <div class="abs lead">You tell your AI assistant what you know. km turns it into a checked, approved page that everyone can find, and sends it back to review when it gets old.</div>
+  <div class="abs sub">A plugin for the Claude Code assistant, a command-line tool and a GitHub Action for Markdown knowledge bases (<b>brains</b>).</div>
+
+  <div class="abs legend">
+    <div class="lg"><svg class="ico" style="color:var(--p)"><use href="#i-p"/></svg>Person</div>
+    <div class="lg"><svg class="ico" style="color:var(--a)"><use href="#i-a"/></svg>AI assistant</div>
+    <div class="lg"><svg class="ico" style="color:var(--u)"><use href="#i-u"/></svg>Automation, no AI</div>
+    <div class="lg"><span class="opt"><b>opt-in</b></span>off by default</div>
+  </div>
+
+  <!-- diagram -->
+  <div class="abs dtitle">The way of one piece of knowledge <span>&nbsp;people decide, the rest runs without them</span></div>
+  <div class="abs team">team brain only: a shared repository with pull requests (proposed changes)</div>
+
+  <div class="abs lane" style="top:145px"></div>
+  <div class="abs lane" style="top:271px"></div>
+  <div class="abs lane" style="top:397px"></div>
+  <div class="abs ll p" style="top:145px"><b><svg class="ico"><use href="#i-p"/></svg>PERSON</b><i>says and decides</i></div>
+  <div class="abs ll a" style="top:271px"><b><svg class="ico"><use href="#i-a"/></svg>AI</b><i>writes and reviews</i></div>
+  <div class="abs ll u" style="top:397px"><b><svg class="ico"><use href="#i-u"/></svg>AUTO</b><i>plain code, runs alone</i></div>
+
+  <div class="abs step P" style="left:150px;top:160px;width:205px;height:88px">
+    <h3><span class="n"><em>1</em></span>Say it<span class="tag"><svg class="ico"><use href="#i-p"/></svg>YOU</span></h3>
+    <p><q>Descale the coffee machine every month.</q></p>
+  </div>
+  <div class="abs step A" style="left:265px;top:276px;width:255px">
+    <h3><span class="n"><em>2</em></span>Draft the page<span class="tag"><svg class="ico"><use href="#i-a"/></svg>AI</span></h3>
+    <p>Picks type and folder, fills in the header fields. Starts as a draft.</p>
+  </div>
+  <div class="abs step P" style="left:440px;top:160px;width:225px;height:88px">
+    <h3><span class="n"><em>3</em></span>Confirm<span class="tag"><svg class="ico"><use href="#i-p"/></svg>YOU</span></h3>
+    <p><q>Yes, save it. Then make it a pull request.</q></p>
+  </div>
+  <div class="abs step A" style="left:570px;top:276px;width:290px">
+    <h3><span class="n"><em>4</em></span>Review, pull request<span class="tag"><svg class="ico"><use href="#i-a"/></svg>AI</span></h3>
+    <p>Checks each fact against its source.<br>Then opens the pull request.</p>
+  </div>
+  <div class="abs step P" style="left:754px;top:160px;width:225px;height:88px">
+    <h3><span class="n"><em>5</em></span>Sign off<span class="tag"><svg class="ico"><use href="#i-p"/></svg>TEAMMATE</span></h3>
+    <p>Approves the page.</p>
+    <span class="opt"><b>opt-in</b> an AI may sign off</span>
+  </div>
+  <div class="abs step U" style="left:870px;top:402px;width:305px">
+    <h3><span class="n"><em>6</em></span>Check<span class="tag"><svg class="ico"><use href="#i-u"/></svg>AUTO</span></h3>
+    <p>Header, links, secrets and sign-off,<br>at every saved change and pull request.</p>
+  </div>
+  <div class="abs step P" style="left:1068px;top:160px;width:237px;height:88px">
+    <h3><span class="n"><em>7</em></span>Merge<span class="tag"><svg class="ico"><use href="#i-p"/></svg>MAINTAINER</span></h3>
+    <p>Accepts the change.</p>
+    <span class="opt"><b>opt-in</b> automerge</span>
+  </div>
+  <div class="abs step U" style="left:1190px;top:402px;width:187px">
+    <h3><span class="n"><em>8</em></span>Publish<span class="tag"><svg class="ico"><use href="#i-u"/></svg></span></h3>
+    <p>Listed in its folder.<br>In the feed for AI tools.</p>
+  </div>
+  <div class="abs step U" style="left:1397px;top:402px;width:175px">
+    <h3><span class="n"><em>9</em></span>Every week<span class="tag"><svg class="ico"><use href="#i-u"/></svg></span></h3>
+    <p>Review date passed?<br>Back to review.</p>
+  </div>
+
+  <div class="abs loopl">the page owner reviews the old page again</div>
+
+  <div class="abs ribl">Page status</div>
+  <div class="abs rib draft" style="left:265px;width:305px"><span>draft</span></div>
+  <div class="abs rib review" style="left:570px;width:184px"><span>review</span></div>
+  <div class="abs rib wait" style="left:754px;width:436px"><span>accepted, waiting for the merge</span></div>
+  <div class="abs rib acc" style="left:1190px;width:207px"><span>accepted and live</span></div>
+  <div class="abs rib review" style="left:1397px;width:175px"><span>review again</span></div>
+
+  <!-- abilities -->
+  <div class="abs atitle">What you can ask for <span>&nbsp;say it in your own words, or type the short form after /km</span></div>
+  <div class="abs cards">
+    <div class="card">
+      <h4>Ask</h4>
+      <p>An answer with its sources, or a plain "nothing found".</p>
+      <div class="say mono">/km What do we know<br>about the coffee<br>machine?</div>
+      <ul><li>also reads open pull requests</li><li>@all asks every connected brain</li></ul>
+      <div class="foot"><div class="who"><span class="a"><svg class="ico"><use href="#i-a"/></svg>AI</span>searches, reads, cites</div></div>
+    </div>
+    <div class="card">
+      <h4>Save</h4>
+      <p>A note, a decision or meeting notes, filed for you.</p>
+      <div class="say mono">/km We decided: the<br>lamp gets a timer</div>
+      <ul><li>/km update lamp: ...</li><li>old pages are replaced, never deleted</li></ul>
+      <div class="foot"><div class="who"><span class="p"><svg class="ico"><use href="#i-p"/></svg>YOU</span>confirm first</div></div>
+    </div>
+    <div class="card">
+      <h4>Check</h4>
+      <p>Rules and links by code. Facts by AI.</p>
+      <div class="say mono">/km lint<br>/km review lamp</div>
+      <ul><li>runs at every saved change</li><li>a changed source is reported</li></ul>
+      <div class="foot"><div class="who"><span class="u"><svg class="ico"><use href="#i-u"/></svg>AUTO</span>+<span class="a"><svg class="ico"><use href="#i-a"/></svg>AI</span></div></div>
+    </div>
+    <div class="card">
+      <h4>Approve</h4>
+      <p>Sign a page off. See what waits for a person.</p>
+      <div class="say mono">/km approve lamp<br>/km queue</div>
+      <ul><li>/km pr prepares the pull request</li></ul>
+      <div class="foot"><span class="opt"><b>opt-in</b> approval bot</span><span class="opt"><b>on request</b> km dashboard</span></div>
+    </div>
+    <div class="card">
+      <h4>Share</h4>
+      <p>Read other brains. Correct them by pull request.</p>
+      <div class="say mono">/km brain add &lt;url&gt;<br>/km @all lamp timer</div>
+      <ul><li>read-only, at a fixed version</li><li>/km contribute @team ...</li></ul>
+      <div class="foot"><div class="who"><span class="a"><svg class="ico"><use href="#i-a"/></svg>AI</span>cites the brain</div></div>
+    </div>
+    <div class="card">
+      <h4>Keep fresh</h4>
+      <p>Update your copy. Find stale copies of facts.</p>
+      <div class="say mono">/km sync<br>/km sweep</div>
+      <ul><li>sync also runs at session start</li><li>old pages go back to review</li></ul>
+      <div class="foot"><div class="who"><span class="u"><svg class="ico"><use href="#i-u"/></svg>AUTO</span>weekly, team brain</div></div>
+    </div>
+    <div class="card">
+      <h4>Set up</h4>
+      <p>Start a personal or team brain. Check this computer.</p>
+      <div class="say mono">/km init --team<br>/km check my setup</div>
+      <ul><li>/km upgrade moves to a new km</li><li>/km help lists everything</li></ul>
+      <div class="foot"><div class="who"><span class="p"><svg class="ico"><use href="#i-p"/></svg>YOU</span>once per brain</div></div>
+    </div>
+  </div>
+
+  <!-- technical strip -->
+  <div class="abs tech">
+    <div class="t0">Under the hood</div>
+    <div><b>Markdown files in git</b><span>A brain holds pages, no km code.</span></div>
+    <div><b>Checks without AI</b><span>Same km version on your PC and the server.</span></div>
+    <div><b>GitHub Actions</b><span>Test each change, build the feed, weekly run.</span></div>
+    <div><b>Pinned version</b><span>A brain runs one fixed km release.</span></div>
+  </div>
+
+</div>
+</foreignObject>
+
+<g transform="translate(-22 -12) scale(.92)"><path d="M70 24 H133 L160 51 V98 Q160 112 146 112
+             H70 Q56 112 56 98 V38 Q56 24 70 24 Z"
+          fill="var(--logo)"/>
+    <path d="M133 24 V43 Q133 51 141 51 H160 Z" fill="var(--u)"/>
+    <text font-family="Arial,Liberation Sans,sans-serif" x="108" y="86" text-anchor="middle" font-size="54"
+          font-weight="700" fill="#ecfff5"
+          textLength="78" lengthAdjust="spacingAndGlyphs">km</text></g>
+<!-- flow arrows, drawn over the stage -->
+<g>
+  <path class="flow" marker-end="url(#ah)" d="M319 248V274"/>
+  <path class="flow" marker-end="url(#ah)" d="M474 276V250"/>
+  <path class="flow" marker-end="url(#ah)" d="M631 248V274"/>
+  <path class="flow" marker-end="url(#ah)" d="M788 276V250"/>
+  <path class="flow" marker-end="url(#ah)" d="M945 248V400"/>
+  <path class="flow" marker-end="url(#ah)" d="M1102 402V250"/>
+  <path class="flow" marker-end="url(#ah)" d="M1259 248V400"/>
+  <path class="flow" marker-end="url(#ah)" d="M1377 456H1395"/>
+  <path class="loop" marker-end="url(#ah)" d="M1486 510V540H709V386"/>
+</g>
+</svg>
+</body>
+</html>
