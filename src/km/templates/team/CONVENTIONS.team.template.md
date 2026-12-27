@@ -75,7 +75,7 @@ cites:                                               # external files (SharePoin
 ---
 ```
 
-On promote, `author` resolves `--author` > source frontmatter > `author_default` (in `schema.local.yaml`). The git committer is separate from `author` (the knowledge's originator). A new doc's `owner` resolves `--owner` > source frontmatter > its `author`; `--replace` keeps the owner the doc has. Where `schema.local.yaml` sets a roster (`owners: [AB, CD]`), a doc not superseded or obsolete that names an owner must name one from it (the roster does not require an owner; `status_rules` such as `review_requires: [owner]` do): when someone leaves, reassign their docs in the same pull request that takes them off the roster.
+On promote, `author` resolves `--author` > source frontmatter > `author_default` (in `schema.local.yaml`; not used for a note from another repository). The git committer is separate from `author` (the knowledge's originator). A new doc's `owner` resolves `--owner` > source frontmatter > its `author`; `--replace` keeps the owner the doc has unless `--owner` names another. Where `schema.local.yaml` sets a roster (`owners: [AB, CD]`), a doc not superseded or obsolete that names an owner must name one from it (the roster does not require an owner; `status_rules` such as `review_requires: [owner]` do): when someone leaves, reassign their docs in the same pull request that takes them off the roster.
 
 ## Document types
 

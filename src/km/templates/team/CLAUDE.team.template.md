@@ -2,7 +2,7 @@
 
 ## About This Repository
 
-The **<BRAIN>** is <TEAM>'s shared, **served** knowledge base: reviewed, current knowledge the team reads directly (repo read access); an optional CI-built per-audience bundle feeds AI/RAG tools. Personal, in-progress notes stay in each person's own brain; only accepted, reviewed knowledge is promoted here.
+The **<BRAIN>** is <TEAM>'s shared, **served** knowledge base: reviewed, current knowledge the team reads directly (repo read access); an optional CI-built per-audience bundle feeds AI/RAG tools. Personal, in-progress notes stay in each person's own brain; a finished one is promoted here as a doc in `review`.
 
 ## Access & contribution model
 

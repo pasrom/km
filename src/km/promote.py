@@ -1,8 +1,8 @@
 """km promote — safe: gate before placing, never destroy content silently.
 
-Part of the km package, run as `km promote`. Moves a note into the brain as a
-`status: review` doc, dedups by topic slug, and prints a pointer (paste back into personal
-scratch instead of keeping a copy). Safety rules:
+Part of the km package, run as `km promote`. Creates a `status: review` doc in
+the brain from a note, which stays as it is (--stub-source: becomes a stub), dedups by topic slug,
+and prints a pointer (paste back into personal scratch instead of keeping a copy). Safety rules:
   * The slug must be a single path segment, and it and every --folder part a name Windows can hold
     too (km.common.unportable: none of < > : " / \\ | ? * or a control character, no device name such
     as CON or AUX, no trailing dot or space); the target is
