@@ -19,7 +19,7 @@ Knowledge management via the `/km` skill ([km](https://github.com/pasrom/km); in
 - **Query:** "what do we know about X", `/km what is X`
 - **Update / supersede:** "update the X document", `/km update ...`
 
-See [CONVENTIONS.md](CONVENTIONS.md) for folder placement, frontmatter schema, naming, and the status lifecycle. `km validate` enforces them (pre-commit + CI).
+See [CONVENTIONS.md](CONVENTIONS.md) for folder placement, frontmatter schema, naming, and the status lifecycle. `km validate` (pre-commit + CI) checks the frontmatter, the links, the gate and that each `_index.md` lists its folder's docs; placement and naming are for the reviewer.
 
 ## Repository Conventions
 

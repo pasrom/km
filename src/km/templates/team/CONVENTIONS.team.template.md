@@ -111,7 +111,7 @@ draft → review → accepted → superseded | obsolete
 
 ## Audience & language
 
-- `audience: customer` docs are held to stricter rules (no internal symbol names, file paths, or build specifics; the gate scans them for forbidden terms and external emails). `internal` docs keep full implementation detail. An accepted doc without an `audience` is served as `internal`.
+- `audience: customer` docs are held to stricter rules (no internal symbol names, file paths, or build specifics; the gate scans them for external emails, and for forbidden terms once `schema.local.yaml` names some). `internal` docs keep full implementation detail. An accepted doc without an `audience` is served as `internal`.
 - Frontmatter (`title` / `description` / `tags`) is **English**; the body is in its declared `language`. `verbatim-block`s are paired per language via `translates:`; when a `translates:` or `sources:` source changes after its pin, `km validate` reports `pin:stale`: re-review the doc, then `km repin` it (an accepted doc goes back to review for a new sign-off). `km repin` pins the source's content (its blob), which survives a rebase or squash merge; a pin to a commit set on a PR branch does not.
 - A SharePoint or OneDrive file a doc relies on goes under `cites:`, written by `km cite add <doc> <url> --file <synced copy>` (the sha256 of the copy, and the date). `km cites check --dir "<synced library>=https://<host>/sites/<site>/<library>"` maps the library to its URL and reports a cited file that changed as `stale`: re-review the doc, then `km repin --cites` it (an accepted doc goes back to review, as it does when a new file is cited). Cite the team-site copy, not a personal OneDrive. km rewrites the `cites:` block whole: comments inside it are dropped.
 
