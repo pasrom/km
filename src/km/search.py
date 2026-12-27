@@ -684,8 +684,8 @@ def search(args: argparse.Namespace, ap: argparse.ArgumentParser) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="km search", allow_abbrev=False,
-                                 description="Search the merged docs and the open pull requests of the brain and its "
-                                             "mounted brains for any of the terms (case-insensitive fixed strings), "
+                                 description="Search the docs as checked out (local changes included) and the open pull requests of the "
+                                             "brain and its mounted brains for any of the terms (case-insensitive fixed strings), "
                                              "and say per brain what was searched.")
     ap.add_argument("terms", nargs="*", metavar="TERM")
     ap.add_argument("--brain", action="append", default=[], metavar="NAME",
