@@ -550,12 +550,14 @@ v="$(grep -oE 'pyyaml==[0-9.]+' "$REPO/pyproject.toml")"
   && ok "PyYAML and setuptools are pinned exactly, the same in pyproject, action and launcher" || no "dependency pins"
 
 # --- one version everywhere ---
-python3 - "$REPO" "$KM_REF" <<'PY' && ok "plugin.json and the README name this km version" || no "plugin.json and the README name this km version"
-import json, re, sys
+python3 - "$REPO" "$KM_REF" <<'PY' && ok "plugin.json, the README and docs/ name this km version" || no "plugin.json, the README and docs/ name this km version"
+import glob, json, re, sys
 repo, ref = sys.argv[1], sys.argv[2]
-lines = [ln for ln in open(f"{repo}/README.md") if "pasrom/km" in ln or "frozen:" in ln]
-readme = {v for ln in lines for v in re.findall(r"\bv\d+\.\d+\.\d+\b", ln)}
-sys.exit(0 if "v" + json.load(open(f"{repo}/.claude-plugin/plugin.json"))["version"] == ref and readme == {ref} else 1)
+def named(path):   # the versions beside a pin of km
+    return {v for ln in open(path, encoding="utf-8") if "pasrom/km" in ln or "frozen:" in ln
+            for v in re.findall(r"\bv\d+\.\d+\.\d+\b", ln)}
+docs = set().union(*map(named, glob.glob(f"{repo}/docs/*.md")))
+sys.exit(0 if "v" + json.load(open(f"{repo}/.claude-plugin/plugin.json"))["version"] == ref and named(f"{repo}/README.md") == docs == {ref} else 1)
 PY
 
 # --- ci.yml takes workflow_dispatch, so a workflow that opens a pull request can run the check on it ---

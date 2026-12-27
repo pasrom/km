@@ -9,7 +9,7 @@ out="$(kmpy tests/skill_inventory.py 2>&1)"; rc=$?; echo "$out" | tail -1
 [ "$rc" = 0 ] && ok "the core keeps its limits, every reference resolves, every /km verb has a dispatch row" || { echo "$out" | grep FAIL; no "skill inventory"; }
 # the check bites: a copy of the skill without the review/approve row fails, though "review" stays in another row's text
 C="$(mktemp -d)"; trap 'rm -rf "$C"' EXIT
-mkdir -p "$C/skills" && cp -R skills/km "$C/skills/" && cp README.md "$C/"
+mkdir -p "$C/skills" && cp -R skills/km "$C/skills/" && cp README.md "$C/" && cp -R docs "$C/"
 grep -v '^| `review <doc>' skills/km/SKILL.md > "$C/skills/km/SKILL.md"
 out="$(kmpy tests/skill_inventory.py --skill "$C/skills/km" 2>&1)"
 { grep -q "no row for /km approve" <<< "$out" && grep -q "no row for /km review" <<< "$out"; } \

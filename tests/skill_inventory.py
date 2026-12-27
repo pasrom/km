@@ -4,7 +4,7 @@ The core SKILL.md: CORE_BYTES, a description of at most 1024 characters, every r
 named by its full `${CLAUDE_SKILL_DIR}/reference/` path and every such path resolving, a contents
 list in a reference file over CONTENTS_BYTES, no line over MAX_LINE characters in any Markdown file
 under skills/, and a row in the dispatch table (the verb opening a code span or a quoted phrase) for
-every `/km <verb>` the README or the skill's own files mention, `help` included.
+every `/km <verb>` the README, docs/ or the skill's own files mention, `help` included.
 
     python3 tests/skill_inventory.py [--skill skills/km]
 """
@@ -70,8 +70,9 @@ def main() -> int:
                 problems.append(f"{name} points at a missing reference file: {hit}")
     table = re.search(r"(?ms)^\| Request.*?(?=^## )", core)
     table = table.group(0) if table else ""
-    readme = (skill.parent.parent / "README.md").read_text(encoding="utf-8")
-    for verb in sorted(set(re.findall(r"(?<![\w/])/km ([a-z][a-z-]*)", readme + "\n".join(files.values())))):
+    repo = skill.parent.parent
+    docs = "\n".join(p.read_text(encoding="utf-8") for p in [repo / "README.md", *sorted((repo / "docs").glob("*.md"))])
+    for verb in sorted(set(re.findall(r"(?<![\w/])/km ([a-z][a-z-]*)", docs + "\n".join(files.values())))):
         if not re.search(rf"[`\"]{verb}\b", table):   # opening a code span or a quoted phrase, not as a word in another row's text
             problems.append(f"dispatch table has no row for /km {verb}")
     if "`help`" not in table:
