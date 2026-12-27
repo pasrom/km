@@ -2,11 +2,27 @@
 
 Knowledge management for markdown knowledge bases ("brains"): a Claude Code skill, and the `km` command and GitHub Action that keep a brain consistent.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/overview-dark.png">
+  <img src="docs/overview-light.png" alt="km at a glance. You tell the AI assistant a fact, it makes a draft, automation runs checks, the assistant reviews the facts, people approve, the assistant answers questions with the source, and a weekly check sends old notes back to review.">
+</picture>
+
+<!-- The pictures are rendered from docs/overview.html and docs/how-it-works.html by docs/render.sh. -->
+
 - Answer a question from the brain, with sources, also from its open pull requests. GitHub reads use `gh`, or GitHub MCP tools where `gh` is not signed in.
 - Save a note, decision or meeting transcript with validated frontmatter, in the right folder.
 - Update or supersede a page, lint the brain, mount peer brains as submodules.
 - Contribute to a brain you only read, as a pull request.
 - Set up a shared **team brain**: one maintainer merges, the team reads the repo, CI validates every PR, keeps each folder's `_index.md` generated and reachable, builds a per-audience bundle for AI tools, and demotes accepted docs whose review date has lapsed.
+
+## How it works
+
+Who does what, in which order, and which status a page has. Click the picture to enlarge it.
+
+<a href="docs/how-it-works-light.png"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.png">
+  <img src="docs/how-it-works-light.png" alt="The way of one piece of knowledge in nine steps. A person says it, the AI drafts the page, the person confirms, the AI reviews it and opens a pull request, a teammate signs it off, automation checks it, the maintainer merges it, automation publishes it, and a weekly run sends old pages back to review. Below: what you can ask for, with the short commands.">
+</picture></a>
 
 ## Install
 

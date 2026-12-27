@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>km | Tell your AI assistant. The whole team can look it up.</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: #f8f8f4;
+    --ink: #172e35;
+    --body: #354e54;
+    --muted: #496166;
+    --line: #cddbd6;
+    --accent: #006b58;
+    --code-bg: #e0efe8;
+    --code-ink: #075b4c;
+    --footer: #e6ede8;
+    --night: #102b34;
+    --night-ink: #f7faf6;
+    --night-body: #dce9e8;
+    --person: #ffb393;
+    --ai: #c6b7ff;
+    --auto: #70dfc0;
+    --route: #a4c1c3;
+    --logo: #153b40;
+    --lamp: #efb74d;
+    --beam: #f8eaca;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #17282d;
+      --ink: #f1f6f3;
+      --body: #d5e2e0;
+      --muted: #b6cbc8;
+      --line: #3f5659;
+      --accent: #79dfc1;
+      --code-bg: #203f3c;
+      --code-ink: #a2f1d5;
+      --footer: #203339;
+      --night: #0c2028;
+      --logo: #244b4c;
+      --beam: #423c2c;
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    background: var(--paper);
+  }
+
+  body {
+    display: grid;
+    place-items: center;
+  }
+
+  svg {
+    display: block;
+    width: min(100vw, 160vh);
+    height: auto;
+    max-height: 100vh;
+    font-family: Arial, "Liberation Sans", Verdana, sans-serif;
+    text-rendering: geometricPrecision;
+    fill: var(--ink);
+  }
+
+  .title { font-size: 42px; font-weight: 700; }
+  .subtitle { font-size: 24px; fill: var(--body); }
+  .section { font-size: 30px; font-weight: 700; }
+  .definition { font-size: 21px; fill: var(--muted); }
+  .flow-heading { font-size: 28px; font-weight: 700; fill: var(--night-ink); }
+  .legend { font-size: 20px; font-weight: 700; fill: var(--night-ink); }
+  .role { font-size: 17px; font-weight: 700; }
+  .step { font-size: 24px; font-weight: 700; fill: var(--night-ink); }
+  .detail { font-size: 19px; fill: var(--night-body); }
+  .timing { font-size: 20px; fill: var(--night-body); }
+  .return { font-size: 19px; font-weight: 700; fill: var(--night-ink); }
+  .person { fill: var(--person); }
+  .ai { fill: var(--ai); }
+  .auto { fill: var(--auto); }
+  .center { text-anchor: middle; }
+
+  .pictogram {
+    fill: none;
+    stroke: #112d35;
+    stroke-width: 3.8;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+
+  .route {
+    fill: none;
+    stroke: var(--route);
+    stroke-width: 2.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .ability { font-size: 25px; font-weight: 700; }
+  .description { font-size: 20px; fill: var(--body); }
+
+  .command {
+    font-family: "Courier New", "Liberation Mono", monospace;
+    font-size: 18px;
+    font-weight: 700;
+    fill: var(--code-ink);
+  }
+
+  .command-bg { fill: var(--code-bg); }
+
+  .small-icon {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .rule {
+    fill: none;
+    stroke: var(--line);
+    stroke-width: 1.5;
+  }
+
+  .technical {
+    font-size: 20px;
+    font-weight: 700;
+    fill: var(--body);
+    text-anchor: middle;
+  }
+
+  @page { size: 16in 10in; margin: 0; }
+
+  @media print {
+    html, body { height: auto; }
+    svg { width: 100%; max-height: none; }
+    * {
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+    }
+  }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="0 0 1600 1000"
+     width="1600" height="1000"
+     role="img"
+     aria-labelledby="graphic-title graphic-description">
+  <title id="graphic-title">km | Tell your AI assistant. The whole team can look it up.</title>
+  <desc id="graphic-description">
+    A person tells an AI assistant about a lamp. The assistant prepares
+    a draft, automated checks validate it, and the assistant reviews
+    the facts. A person approves the page and a maintainer merges it.
+    The assistant can then find the page and cite it. Weekly checks
+    return overdue notes to review. Seven examples show how to use km.
+  </desc>
+
+  <defs>
+    <!-- Shape and colour both identify the actor. -->
+    <g id="person-node">
+      <circle r="53" class="person"/>
+    </g>
+
+    <g id="ai-node">
+      <path class="ai"
+            d="M-9-59 Q0-68 9-59 L59-9 Q68 0 59 9
+               L9 59 Q0 68-9 59 L-59 9 Q-68 0-59-9 Z"/>
+    </g>
+
+    <g id="auto-node">
+      <rect x="-49" y="-49" width="98" height="98" rx="14" class="auto"/>
+    </g>
+
+    <g id="forward" class="route">
+      <path d="M0 0 H72 M62-7 L72 0 62 7"/>
+    </g>
+
+    <!-- Seven hand-drawn symbols for the journey. -->
+    <g id="say-icon" class="pictogram">
+      <path d="M-24-23 H24 Q30-23 30-17 V12 Q30 18 24 18
+               H-6 L-20 29 V18 H-24 Q-30 18-30 12 V-17
+               Q-30-23-24-23 Z"/>
+      <path d="M-17-10 H17 M-17 1 H8"/>
+    </g>
+
+    <g id="draft-icon" class="pictogram">
+      <path d="M3-25 H-19 Q-23-25-23-21 V21
+               Q-23 25-19 25 H13 Q17 25 17 21 V12"/>
+      <path d="M3-25 V-12 H16 M3-25 16-12"/>
+      <path d="M-13-3 H-3 M-13 7 H-7 M-13 17 H-8"/>
+      <path d="M0 12 20-8 27-1 7 19-2 21 Z M16-4 23 3"/>
+    </g>
+
+    <g id="check-icon" class="pictogram">
+      <rect x="-26" y="-27" width="52" height="54" rx="5"/>
+      <path d="M-17-14-13-10-6-18 M2-14 H17
+               M-17 0-13 4-6-4 M2 0 H17
+               M-17 14-13 18-6 10 M2 14 H17"/>
+    </g>
+
+    <g id="review-icon" class="pictogram">
+      <path d="M-5 24 H-21 Q-25 24-25 20 V-22
+               Q-25-26-21-26 H11 Q15-26 15-22 V-16"/>
+      <path d="M-15-16 H5 M-15-6 H-8 M-15 4 H-10"/>
+      <circle cx="7" cy="5" r="15"/>
+      <path d="M18 16 29 27 M0 5 5 10 14 0"/>
+    </g>
+
+    <g id="approve-icon" class="pictogram">
+      <path d="M0-29 8-24 18-24 22-15 29-8 26 2
+               29 12 21 18 17 27 7 26 0 31-7 26
+               -17 27-21 18-29 12-26 2-29-8-22-15-18-24-8-24 Z"/>
+      <path d="M-14 1-4 11 15-10" stroke-width="5"/>
+    </g>
+
+    <g id="answer-icon" class="pictogram">
+      <path d="M-23-24 H14 Q19-24 19-19 V-9
+               M-23-24 Q-28-24-28-19 V13
+               Q-28 18-23 18 H-14 V27 L-3 18 H3"/>
+      <path d="M-17-12 H8 M-17-2 H0"/>
+      <circle cx="13" cy="9" r="12"/>
+      <path d="M22 18 30 26"/>
+    </g>
+
+    <g id="calendar-icon" class="pictogram">
+      <path d="M-2 25 H-23 Q-28 25-28 20 V-17
+               Q-28-22-23-22 H19 Q24-22 24-17 V-5
+               M-28-9 H24 M-15-29 V-16 M11-29 V-16"/>
+      <path d="M-16 1 H-10 M-16 11 H-10"/>
+      <circle cx="13" cy="13" r="16"/>
+      <path d="M13 4 V13 L20 17"/>
+    </g>
+
+    <!-- Small symbols for the command guide. -->
+    <g id="ask-small" class="small-icon">
+      <circle cx="13" cy="13" r="10"/>
+      <path d="M20 20 29 29"/>
+    </g>
+
+    <g id="save-small" class="small-icon">
+      <path d="M5 3 H20 L27 10 V29 H5 Z M20 3 V10 H27
+               M11 17 H21 M16 12 V22"/>
+    </g>
+
+    <g id="check-small" class="small-icon">
+      <rect x="3" y="3" width="26" height="26" rx="5"/>
+      <path d="M9 16 14 21 24 10"/>
+    </g>
+
+    <g id="approve-small" class="small-icon">
+      <circle cx="16" cy="12" r="10"/>
+      <path d="M10 20 7 29 16 25 25 29 22 20
+               M11 12 15 16 21 9"/>
+    </g>
+
+    <g id="share-small" class="small-icon">
+      <circle cx="6" cy="16" r="4"/>
+      <circle cx="25" cy="6" r="4"/>
+      <circle cx="25" cy="26" r="4"/>
+      <path d="M10 14 21 8 M10 18 21 24"/>
+    </g>
+
+    <g id="fresh-small" class="small-icon">
+      <path d="M27 12 A12 12 0 0 0 6 8 L3 13
+               M3 5 V13 H11
+               M5 20 A12 12 0 0 0 26 24 L29 19
+               M29 27 V19 H21"/>
+    </g>
+
+    <g id="setup-small" class="small-icon">
+      <path d="M3 7 H12 M20 7 H29 M3 16 H20 M28 16 H29
+               M3 25 H6 M14 25 H29"/>
+      <circle cx="16" cy="7" r="4"/>
+      <circle cx="24" cy="16" r="4"/>
+      <circle cx="10" cy="25" r="4"/>
+    </g>
+
+    <g id="optional-small" class="small-icon">
+      <rect x="2" y="6" width="28" height="20" rx="10"/>
+      <circle cx="12" cy="16" r="5"/>
+    </g>
+
+    <g id="optional-bullet">
+      <circle r="5" fill="none" stroke="var(--accent)" stroke-width="2.5"/>
+    </g>
+  </defs>
+
+  <rect width="1600" height="1000" fill="var(--paper)"/>
+
+  <!-- Header -->
+  <g aria-label="What km is">
+    <path d="M70 24 H133 L160 51 V98 Q160 112 146 112
+             H70 Q56 112 56 98 V38 Q56 24 70 24 Z"
+          fill="var(--logo)"/>
+    <path d="M133 24 V43 Q133 51 141 51 H160 Z" fill="var(--auto)"/>
+    <text x="108" y="86" text-anchor="middle" font-size="54"
+          font-weight="700" fill="#ecfff5"
+          textLength="78" lengthAdjust="spacingAndGlyphs">km</text>
+
+    <text class="title" x="184" y="64">Tell your AI assistant. The whole team can look it up.</text>
+    <text class="subtitle" x="184" y="105">km is a plugin for Claude Code. It keeps your shared knowledge checked, approved and fresh.</text>
+
+    <!-- A desk lamp lighting an open book. -->
+    <g aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M1368 55 1424 65 1440 110 H1274 Z"
+            fill="var(--beam)"/>
+      <path d="M1268 116 H1540" stroke="var(--muted)" stroke-width="2.5"/>
+      <g fill="none" stroke="var(--ink)" stroke-width="4">
+        <path d="M1489 107 1511 55 1436 23 1415 35"/>
+        <path d="M1454 109 Q1454 102 1461 102 H1515
+                 Q1522 102 1522 109 V115 H1454 Z"
+              fill="var(--paper)"/>
+        <circle cx="1511" cy="55" r="7" fill="var(--paper)"/>
+        <circle cx="1436" cy="23" r="6" fill="var(--paper)"/>
+      </g>
+      <path d="M1398 61 A9 9 0 1 1 1380 57"
+            fill="var(--lamp)" stroke="var(--ink)" stroke-width="2.5"/>
+      <path d="M1360 50 Q1381 18 1404 27
+               Q1427 34 1426 68 Z"
+            fill="var(--lamp)" stroke="var(--ink)" stroke-width="3"/>
+      <g stroke="var(--ink)" stroke-width="2.5" fill="var(--paper)">
+        <path d="M1285 96 Q1323 88 1354 105
+                 Q1387 88 1427 96 L1427 113
+                 Q1388 106 1354 117 Q1321 106 1285 113 Z"/>
+        <path d="M1289 85 Q1325 79 1354 97
+                 Q1383 79 1423 85 V106
+                 Q1387 99 1354 112 Q1321 99 1289 106 Z"/>
+        <path d="M1354 97 V112"/>
+      </g>
+      <path d="M1300 92 Q1320 90 1340 98
+               M1368 98 Q1388 90 1411 92"
+            fill="none" stroke="var(--muted)" stroke-width="2"/>
+    </g>
+  </g>
+
+  <!-- Main diagram -->
+  <g aria-label="The journey of a team note">
+    <rect x="0" y="135" width="1600" height="405" fill="var(--night)"/>
+
+    <text x="56" y="183" class="flow-heading">How a note becomes an answer you can trust</text>
+
+    <g class="legend" aria-label="Legend">
+      <circle cx="1016" cy="175" r="11" class="person"/>
+      <text x="1040" y="182">Person</text>
+      <path d="M1155 162 1168 175 1155 188 1142 175 Z" class="ai"/>
+      <text x="1180" y="182">AI assistant</text>
+      <rect x="1331" y="164" width="22" height="22" rx="4" class="auto"/>
+      <text x="1366" y="182">Automation</text>
+    </g>
+
+    <!-- The arrows leave clear space around every actor. -->
+    <g aria-hidden="true">
+      <use href="#forward" x="214" y="275"/>
+      <use href="#forward" x="434" y="275"/>
+      <use href="#forward" x="654" y="275"/>
+      <use href="#forward" x="874" y="275"/>
+      <use href="#forward" x="1094" y="275"/>
+      <use href="#forward" x="1314" y="275"/>
+    </g>
+
+    <!-- 1. A person supplies the knowledge. -->
+    <g class="center">
+      <use href="#person-node" x="140" y="275"/>
+      <use href="#say-icon" x="140" y="275"/>
+      <text x="140" y="370" class="role person">1  YOU</text>
+      <text x="140" y="403" class="step"
+            textLength="193" lengthAdjust="spacingAndGlyphs">Tell the assistant</text>
+      <text x="140" y="434" class="detail"
+            textLength="174" lengthAdjust="spacingAndGlyphs">“Save this. The lamp</text>
+      <text x="140" y="459" class="detail"
+            textLength="158" lengthAdjust="spacingAndGlyphs">uses an E14 bulb.”</text>
+    </g>
+
+    <!-- 2. The assistant prepares the page. -->
+    <g class="center">
+      <use href="#ai-node" x="360" y="275"/>
+      <use href="#draft-icon" x="360" y="275"/>
+      <text x="360" y="370" class="role ai">2  AI ASSISTANT</text>
+      <text x="360" y="403" class="step">Make a draft</text>
+      <text x="360" y="434" class="detail"
+            textLength="172" lengthAdjust="spacingAndGlyphs">With your OK, it files</text>
+      <text x="360" y="459" class="detail">a draft and links it.</text>
+    </g>
+
+    <!-- 3. Rule-based validation. -->
+    <g class="center">
+      <use href="#auto-node" x="580" y="275"/>
+      <use href="#check-icon" x="580" y="275"/>
+      <text x="580" y="370" class="role auto">3  AUTOMATION</text>
+      <text x="580" y="403" class="step">Run checks</text>
+      <text x="580" y="434" class="detail">Required fields, links</text>
+      <text x="580" y="459" class="detail">and leaked keys.</text>
+    </g>
+
+    <!-- 4. Content review. -->
+    <g class="center">
+      <use href="#ai-node" x="800" y="275"/>
+      <use href="#review-icon" x="800" y="275"/>
+      <text x="800" y="370" class="role ai">4  AI ASSISTANT</text>
+      <text x="800" y="403" class="step">Review facts</text>
+      <text x="800" y="434" class="detail"
+            textLength="173" lengthAdjust="spacingAndGlyphs">It compares the note</text>
+      <text x="800" y="459" class="detail"
+            textLength="185" lengthAdjust="spacingAndGlyphs">with the lamp manual.</text>
+    </g>
+
+    <!-- 5. The default team approval path. -->
+    <g class="center">
+      <use href="#person-node" x="1020" y="275"/>
+      <use href="#approve-icon" x="1020" y="275"/>
+      <text x="1020" y="370" class="role person">5  PEOPLE</text>
+      <text x="1020" y="403" class="step">Approve</text>
+      <text x="1020" y="434" class="detail">A teammate signs off.</text>
+      <text x="1020" y="459" class="detail">A maintainer merges it.</text>
+    </g>
+
+    <!-- 6. The page becomes a source for an answer. -->
+    <g class="center">
+      <use href="#ai-node" x="1240" y="275"/>
+      <use href="#answer-icon" x="1240" y="275"/>
+      <text x="1240" y="370" class="role ai">6  AI ASSISTANT</text>
+      <text x="1240" y="403" class="step">Answer anyone</text>
+      <text x="1240" y="434" class="detail">“Which bulb fits?”</text>
+      <text x="1240" y="459" class="detail"
+            textLength="174" lengthAdjust="spacingAndGlyphs">“E14. See lamp.md.”</text>
+    </g>
+
+    <!-- 7. Expired approval returns the note to review. -->
+    <g class="center">
+      <use href="#auto-node" x="1460" y="275"/>
+      <use href="#calendar-icon" x="1460" y="275"/>
+      <text x="1460" y="370" class="role auto">7  AUTOMATION</text>
+      <text x="1460" y="403" class="step"
+            textLength="168" lengthAdjust="spacingAndGlyphs">Back to review</text>
+      <text x="1460" y="434" class="detail">A weekly check sends</text>
+      <text x="1460" y="459" class="detail">old notes back.</text>
+    </g>
+
+    <!-- Review loop -->
+    <text x="56" y="513" class="timing">By default, a note is due again after half a year. Decisions don’t expire.</text>
+
+    <g fill="none" stroke="var(--auto)" stroke-width="2.5"
+       stroke-linecap="round" stroke-linejoin="round">
+      <path d="M1460 476 V491 Q1460 506 1445 506 H1370
+               M890 506 H815 Q800 506 800 491 V476"
+            stroke-dasharray="6 6"/>
+      <path d="M793 484 800 476 807 484"/>
+    </g>
+    <text x="1130" y="513" class="return center"
+          textLength="446" lengthAdjust="spacingAndGlyphs">The owner checks the note before a new sign-off.</text>
+  </g>
+
+  <!-- User goals and examples -->
+  <g aria-label="What you can do with km">
+    <text x="56" y="590" class="section">What you can do with km</text>
+    <text x="1544" y="589" text-anchor="end" class="definition">A “brain” is a knowledge base. Link several to search across them.</text>
+
+    <path class="rule" d="M56 610 H1544 M56 766 H1544
+                           M420 624 V752 M800 624 V752 M1180 624 V752
+                           M420 787 V921 M800 787 V921 M1180 787 V921"/>
+
+    <g aria-label="Ask">
+      <use href="#ask-small" x="56" y="619"/>
+      <text x="98" y="645" class="ability">Ask</text>
+      <text x="56" y="676" class="description"
+            textLength="305" lengthAdjust="spacingAndGlyphs">Search pages and proposed edits.</text>
+      <text x="56" y="701" class="description">Get sources and see any gaps.</text>
+      <rect x="56" y="714" width="348" height="38" rx="7" class="command-bg"/>
+      <text x="68" y="740" class="command">/km @all Which bulb fits?</text>
+    </g>
+
+    <g aria-label="Save">
+      <use href="#save-small" x="436" y="619"/>
+      <text x="478" y="645" class="ability">Save</text>
+      <text x="436" y="676" class="description"
+            textLength="295" lengthAdjust="spacingAndGlyphs">Save notes, decisions or meeting</text>
+      <text x="436" y="701" class="description"
+            textLength="307" lengthAdjust="spacingAndGlyphs">transcripts. Update existing pages.</text>
+      <rect x="436" y="714" width="348" height="38" rx="7" class="command-bg"/>
+      <text x="448" y="740" class="command">/km Save this decision.</text>
+    </g>
+
+    <g aria-label="Check">
+      <use href="#check-small" x="816" y="619"/>
+      <text x="858" y="645" class="ability">Check</text>
+      <text x="816" y="676" class="description">Find unsupported claims and</text>
+      <text x="816" y="701" class="description">conflicts with other pages.</text>
+      <rect x="816" y="714" width="348" height="38" rx="7" class="command-bg"/>
+      <text x="828" y="740" class="command">/km review lamp.md</text>
+    </g>
+
+    <g aria-label="Approve">
+      <use href="#approve-small" x="1196" y="619"/>
+      <text x="1238" y="645" class="ability">Approve</text>
+      <text x="1196" y="676" class="description">People sign off. If the team allows</text>
+      <text x="1196" y="701" class="description">it, AI can sign off internal pages.</text>
+      <rect x="1196" y="714" width="119" height="38" rx="7" class="command-bg"/>
+      <rect x="1323" y="714" width="221" height="38" rx="7" class="command-bg"/>
+      <text x="1207" y="740" class="command"
+            textLength="97" lengthAdjust="spacingAndGlyphs">/km queue</text>
+      <text x="1331" y="740" class="command"
+            textLength="205" lengthAdjust="spacingAndGlyphs">/km approve lamp.md</text>
+    </g>
+
+    <g aria-label="Share between brains">
+      <use href="#share-small" x="56" y="786"/>
+      <text x="98" y="812" class="ability"
+            textLength="259" lengthAdjust="spacingAndGlyphs">Share between brains</text>
+      <text x="56" y="843" class="description"
+            textLength="295" lengthAdjust="spacingAndGlyphs">Propose a page for a linked brain</text>
+      <text x="56" y="868" class="description">even with read-only access.</text>
+      <rect x="56" y="881" width="348" height="38" rx="7" class="command-bg"/>
+      <text x="68" y="907" class="command"
+            textLength="302" lengthAdjust="spacingAndGlyphs">/km contribute @team lamp.md</text>
+    </g>
+
+    <g aria-label="Keep fresh">
+      <use href="#fresh-small" x="436" y="786"/>
+      <text x="478" y="812" class="ability">Keep fresh</text>
+      <text x="436" y="843" class="description">Find copied facts that no longer</text>
+      <text x="436" y="868" class="description">match the original.</text>
+      <rect x="436" y="881" width="348" height="38" rx="7" class="command-bg"/>
+      <text x="448" y="907" class="command">/km sweep lamps</text>
+    </g>
+
+    <g aria-label="Set up">
+      <use href="#setup-small" x="816" y="786"/>
+      <text x="858" y="812" class="ability">Set up</text>
+      <text x="816" y="843" class="description">Start a personal or team brain.</text>
+      <text x="816" y="868" class="description"
+            textLength="300" lengthAdjust="spacingAndGlyphs">Check your setup with /km doctor.</text>
+      <rect x="816" y="881" width="348" height="38" rx="7" class="command-bg"/>
+      <text x="828" y="907" class="command">/km init --team</text>
+    </g>
+
+    <g aria-label="Optional tools">
+      <use href="#optional-small" x="1196" y="786"/>
+      <text x="1238" y="812" class="ability">Extras</text>
+      <use href="#optional-bullet" x="1204" y="839"/>
+      <use href="#optional-bullet" x="1204" y="871"/>
+      <use href="#optional-bullet" x="1204" y="903"/>
+      <text x="1222" y="846" class="description">Dashboard: what waits for whom</text>
+      <text x="1222" y="878" class="description">Approval bot (off by default)</text>
+      <text x="1222" y="910" class="description">Automatic merge (off by default)</text>
+    </g>
+  </g>
+
+  <!-- Technical strip -->
+  <g aria-label="How it works underneath">
+    <rect x="0" y="945" width="1600" height="55" fill="var(--footer)"/>
+    <path class="rule" d="M0 945 H1600 M544 958 V989 M1056 958 V989"/>
+    <text x="288" y="981" class="technical">Markdown files in git</text>
+    <text x="800" y="981" class="technical">Rule checks run without AI</text>
+    <text x="1312" y="981" class="technical">GitHub Actions for teams</text>
+  </g>
+</svg>
+</body>
+</html>
