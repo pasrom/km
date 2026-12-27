@@ -46,7 +46,7 @@ name: automerge
 # right before the merge. The repository
 # variable KM_BOTS_OFF=1 stops this workflow, like every km bot: nothing merges by itself.
 #
-# It runs after the ci workflow completes for a pull request, when km:ready is applied, when a draft
+# It runs after ci passes on a pull request, when km:ready is applied, when a draft
 # is marked ready for review, when the signoff workflow posts a success, and by hand (Actions, automerge, Run workflow, with the number). It never
 # checks out or runs the pull request's code: workflow_run and pull_request_target run this file from
 # the default branch, and km reads the pull request from the API as data. Three jobs: resolve finds
@@ -56,7 +56,7 @@ name: automerge
 # (km:ready still set, km:blocked not).
 #
 # Known limits: a km:ready label applied by a workflow with GITHUB_TOKEN starts no run (that token's
-# events start no workflow); the next ci completion or a run by hand judges it. Without the App, a
+# events start no workflow); the next ci run that passes or a run by hand judges it. Without the App, a
 # merge starts no workflow, so no push run of ci (the served bundle) or main-guard follows it; the
 # next push to main by a person builds the bundle with it. ci
 # does not run again when main moves, so a pull request may be merged after another one landed
