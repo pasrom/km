@@ -6,7 +6,7 @@ This file defines the rules every AI assistant must follow when working with thi
 
 The machine-readable schema is [km's base schema](https://github.com/pasrom/km/blob/<KM_SHA>/src/km/schema.base.yaml) (km <KM_VERSION>), a strict profile of the [Open Knowledge Format (OKF) v0.1](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) that versions with km (`/km upgrade` moves the pin). Repo-specific scope lives in [`schema.local.yaml`](schema.local.yaml), merged over the base at runtime. Both are enforced by `km validate` (run manually, in CI, or via the pre-commit hook). The block below is the human summary; the base schema and `schema.local.yaml` are authoritative.
 
-Every markdown file (except CLAUDE.md, README.md, CONVENTIONS.md, and SKILL.md files) must have YAML frontmatter:
+Every doc must have YAML frontmatter. Exempt are `CLAUDE.md`, `README.md`, `CONVENTIONS.md`, `SKILL.md`, everything under `brains/`, and what `schema.local.yaml` adds; an `index.md` or `log.md` must have none. An `_index.md` has frontmatter too, but `km validate` does not check it.
 
 ```yaml
 ---
@@ -19,16 +19,16 @@ tags: [tag1, tag2, tag3]                             # required
 # Optional (OKF base):
 description: "One-sentence summary."
 resource: "https://…"                               # URI of the underlying asset (datasheet / repo / API)
-# Optional (governance):
-owner: <name>                                       # responsible for keeping the fact true; a new doc: its author unless named
+# Optional (governance), or required where the comment says so:
+owner: <name>                                       # responsible for keeping the fact true; a new doc: its author unless named; required for type: verbatim-block
 review_by: 2027-01-15                               # review-by date; `km approve` sets the type's default
 project: <project-name>
 supersedes: <path.md>
-superseded_by: <path.md>
+superseded_by: <path.md>                             # required once superseded
 related: [path1.md, path2.md]
-participants: [name1, name2]
+participants: [name1, name2]                         # required for type: transcript
 sources: [path.md@abc1234def0]                       # provenance pinning (recommended for type: summary); `km repin` writes it
-language: <en|de>
+language: <en|de>                                    # required for type: verbatim-block
 translates: <path.md@abc1234def0>                    # linked translation source; `km repin` writes it
 cites: [{url: "https://…", sha256: <hex>, retrieved: 2026-11-04}]  # external files; `km cite add --file` writes it
 ---
