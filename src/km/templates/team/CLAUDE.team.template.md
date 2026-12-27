@@ -6,7 +6,7 @@ The **<BRAIN>** is <TEAM>'s shared, **served** knowledge base: reviewed, current
 
 ## Access & contribution model
 
-- **One merger.** Only the maintainer merges to `main`; everyone else reads. Contribute via a **pull request** (the maintainer reviews and merges) or by **promoting** from your personal brain with `km promote`.
+- **One merger.** Only the maintainer merges to `main` (and the automerge workflow, where it is switched on); everyone else reads. Contribute via a **pull request** (the maintainer reviews and merges) or by **promoting** from your personal brain with `km promote`.
 - **Uphill-only:** a served doc never links into a personal brain; personal brains link up to here.
 
 ## How to Contribute
@@ -15,7 +15,7 @@ Knowledge management via the `/km` skill ([km](https://github.com/pasrom/km); in
 
 - **Promote a finished note:** `km promote <slug> <source> --folder <dir> [--type T] [--stub-source]`
 - **Contribute without write access:** `/km contribute @<name>` (throwaway clone + fork PR; CI starts by itself when the PR touches no control file, see `.github/workflows/approve-fork-ci.yml`)
-- **Before asking the maintainer:** run `/km pr`; a doc at level `human` needs a sign-off from a team member who knows its subject. Where the repository variable `KM_AUTOMERGE` is 1, a `km:ready` PR whose changed docs are all at level `ai`, with nothing beside them but media files (images including SVG, PDF, CSV) and no control file, is merged by `.github/workflows/automerge.yml` once ci passes; it comments when something stops it. Otherwise ask the maintainer only to merge, once the PR is `km:ready` (`.github/workflows/review-request-guide.yml` comments when asked earlier)
+- **Before asking the maintainer:** run `/km pr`; a doc at level `human` needs a sign-off from a team member who knows its subject. Where the repository variable `KM_AUTOMERGE` is 1, a `km:ready` PR whose changed docs are all at level `ai`, with nothing beside them but media files (images including SVG, PDF, CSV) and no control file, is merged by `.github/workflows/automerge.yml` once ci passes and its other conditions hold. Where it looked at the PR and did not merge, its comment on the PR says why. After a failed ci run it does not look at the PR and posts nothing: fix ci first. Otherwise ask the maintainer only to merge, once the PR is `km:ready` (`.github/workflows/review-request-guide.yml` comments when asked earlier)
 - **Query:** "what do we know about X", `/km what is X`
 - **Update / supersede:** "update the X document", `/km update ...`
 
