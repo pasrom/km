@@ -18,7 +18,7 @@ See [CONVENTIONS.md](CONVENTIONS.md) for document structure, frontmatter schema,
 
 ## Repository Conventions
 
-- Every markdown file must have YAML frontmatter (`title`, `type`, `timestamp`, `author`, `status`, `tags`)
+- Every doc must have YAML frontmatter (`title`, `type`, `timestamp`, `author`, `status`, `tags`; CONVENTIONS.md names the exempt files)
 - Use your initials as `author` (e.g., `<MAINTAINER>`)
 - Use `inbox/` for unsorted content
 - One idea per file — never duplicate, link instead

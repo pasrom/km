@@ -40,7 +40,7 @@ _None mounted._
 
 ## Frontmatter schema
 
-Every markdown file (except `CLAUDE.md`, `README.md`, `CONVENTIONS.md`, `SKILL.md`, and generated `_index.md`) has YAML frontmatter:
+Every doc has YAML frontmatter. Exempt are `CLAUDE.md`, `README.md`, `CONVENTIONS.md`, `SKILL.md`, everything under `brains/`, and what `schema.local.yaml` adds; an `index.md` or `log.md` must have none. An `_index.md` has frontmatter too, but `km validate` does not check it.
 
 ```yaml
 ---
@@ -49,12 +49,12 @@ title: "Descriptive title"                          # required
 timestamp: 2026-01-15                                # required (ISO-8601)
 author: <initials>                                   # required, the real author, not the committer
 status: <draft|review|accepted|superseded|obsolete>  # required
-audience: <internal|customer>                        # required on served docs
 tags: [tag1, tag2]                                   # required
-language: <en|de>                                    # required on served docs
-# Optional:
+# Optional, or required where the comment says so:
+audience: <internal|customer>                        # unset: served as internal, and only a person may sign off
+language: <en|de>                                    # required for type: verbatim-block
 description: "One-sentence summary."
-owner: <initials>                                    # responsible for keeping it true (staleness); from the roster, if set
+owner: <initials>                                    # who keeps it true; from the roster, if set; required once accepted and for type: verbatim-block
 review_by: 2027-01-15                                # required once accepted, unless the type does not expire
 approval: <human|ai>                                 # who may sign off; unset = approval_default (see Status lifecycle)
 approved_by: <initials | "ai:<model>">               # set by `km approve`, with approved_at and approved_digest
@@ -63,9 +63,10 @@ ticket: ABC-123                                      # provenance to the work it
 resource: "https://…"                               # URI of an external asset (datasheet/repo/tracker)
 project: <name>
 supersedes: <path.md>
-superseded_by: <path.md>
+superseded_by: <path.md>                             # required once superseded
 related: [path1.md, path2.md]                        # repo-root-relative
-sources: [path.md@abc1234def0]                       # `km repin` writes it; required for type: summary
+sources: [path.md@abc1234def0]                       # `km repin` writes it; recommended for type: summary (a warning without it)
+participants: [name1, name2]                         # required for type: transcript
 translates: <path.md@abc1234def0>                    # linked translation source; `km repin` writes it
 cites:                                               # external files (SharePoint, OneDrive); `km cite add` writes it
 - url: https://example.sharepoint.com/sites/Example/Shared%20Documents/report.pdf
@@ -110,7 +111,7 @@ draft → review → accepted → superseded | obsolete
 
 ## Audience & language
 
-- `audience: customer` docs are held to stricter rules (no internal symbol names, file paths, or build specifics; the gate scans them for forbidden terms and external emails). `internal` docs keep full implementation detail.
+- `audience: customer` docs are held to stricter rules (no internal symbol names, file paths, or build specifics; the gate scans them for forbidden terms and external emails). `internal` docs keep full implementation detail. An accepted doc without an `audience` is served as `internal`.
 - Frontmatter (`title` / `description` / `tags`) is **English**; the body is in its declared `language`. `verbatim-block`s are paired per language via `translates:`; when a `translates:` or `sources:` source changes after its pin, `km validate` reports `pin:stale`: re-review the doc, then `km repin` it (an accepted doc goes back to review for a new sign-off). `km repin` pins the source's content (its blob), which survives a rebase or squash merge; a pin to a commit set on a PR branch does not.
 - A SharePoint or OneDrive file a doc relies on goes under `cites:`, written by `km cite add <doc> <url> --file <synced copy>` (the sha256 of the copy, and the date). `km cites check --dir "<synced library>=https://<host>/sites/<site>/<library>"` maps the library to its URL and reports a cited file that changed as `stale`: re-review the doc, then `km repin --cites` it (an accepted doc goes back to review, as it does when a new file is cited). Cite the team-site copy, not a personal OneDrive. km rewrites the `cites:` block whole: comments inside it are dropped.
 
