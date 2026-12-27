@@ -30,8 +30,8 @@ name: automerge
 # 4. The repository variable KM_AUTOMERGE_APP set to 1. Unset, no job names the environment.
 # Only the act job, and only when it merges, uses the environment and mints a token: for this
 # repository alone, Contents write only, revoked when the job ends. It merges with it;
-# its comments stay GITHUB_TOKEN's. Secrets missing or no token minted: it merges with
-# GITHUB_TOKEN, then fails the run, since the push runs do not follow. If the App may bypass the
+# its comments stay GITHUB_TOKEN's. Secrets missing or no token minted: it merges nothing, says so
+# in its comment and fails the run (a merge with GITHUB_TOKEN would start no push run). If the App may bypass the
 # rules of the default branch, the merge bypasses them too: leave it off the bypass list. The push
 # runs this starts end the loop: ci on a push starts no automerge run (it judges a pull request's
 # ci only), and main-guard checks that every merged commit belongs to the merged pull request, as
@@ -404,19 +404,19 @@ jobs:
             post "$marker"$'\n'"Not merged by the automerge workflow: the head, the default branch, the reviews or the label changed after it was checked. It checks again when ci completes on a new push, when \`km:ready\` is applied again, or when it is run by hand."
             exit 0
           fi
-          # the App's token when there is one: its merge starts the push runs on the default branch.
-          # KM_AUTOMERGE_APP=1 without one (secrets missing, the key refused): GITHUB_TOKEN merges, and
-          # the job then fails, since the push runs the App is set up for do not follow
-          unminted=""; [ -z "${MERGE_TOKEN:-}" ] && [ "${APP:-}" = 1 ] && unminted=1
+          # KM_AUTOMERGE_APP=1 without the App's token (secrets missing, the key refused): nothing merges,
+          # since a merge with GITHUB_TOKEN starts none of the push runs the App is set up for
+          if [ -z "${MERGE_TOKEN:-}" ] && [ "${APP:-}" = 1 ]; then
+            post "$marker"$'\n'"Not merged by the automerge workflow: the repository variable KM_AUTOMERGE_APP is 1, but no App token was minted. It merges once the App's secrets are in the environment automerge (see the top of the workflow) and it checks again."
+            echo "::error::KM_AUTOMERGE_APP is 1 but no App token was minted: nothing merged. Restrict the environment automerge to the default branch first (GitHub creates a missing one open to every branch), then add its secrets CI_APP_CLIENT_ID and CI_APP_PRIVATE_KEY (see the top of this workflow)"
+            exit 1
+          fi
+          # the App's token when there is one: its merge starts the push runs on the default branch
           # sha: GitHub merges only while the head is still HEAD
           if got="$(jq -n --arg sha "$HEAD" '{merge_method: "rebase", sha: $sha}' \
               | GH_TOKEN="${MERGE_TOKEN:-$GH_TOKEN}" gh api -X PUT "repos/$REPO/pulls/$PR/merge" --input - 2>&1)"; then
             echo "merged #$PR at $HEAD"
             post "$marker"$'\n'"Merged by the automerge workflow (rebase) at $HEAD: every changed doc is at level ai or signed off by a person's approval (km/signoff), no control file changed, \`Last reviewed\` names the head (not needed where km/signoff signs off every changed doc) and ci passed."
-            if [ -n "$unminted" ]; then
-              echo "::error::KM_AUTOMERGE_APP is 1 but no App token was minted: merged with GITHUB_TOKEN, so no push run follows. Restrict the environment automerge to the default branch first (GitHub creates a missing one open to every branch), then add its secrets CI_APP_CLIENT_ID and CI_APP_PRIVATE_KEY (see the top of this workflow)"
-              exit 1
-            fi
           elif merged; then
             echo "#$PR was merged by another run meanwhile"
           else

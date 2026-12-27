@@ -332,9 +332,9 @@ setup 91; MERGE_TOKEN=app-token APP=1 act 1
 { [ "$rc" = 0 ] && writes | grep -q "^PUT pulls_9_merge .*\"sha\":\"$HEAD\".* token=app-token$" && writes | grep -q "^POST issues_9_comments .* token=gh-token$"; } \
   && ok "act merges with the App's token and comments with GITHUB_TOKEN (its comment stays the bot's)" || no "act App ($out; $(writes))"
 setup 92; MERGE_TOKEN="" APP=1 act 1
-{ [ "$rc" = 1 ] && writes | grep -q "^PUT pulls_9_merge .* token=gh-token$" && writes | grep -q "^POST issues_9_comments .*Merged by" \
-  && grep -q "::error::KM_AUTOMERGE_APP is 1 but no App token was minted" <<<"$out"; } \
-  && ok "act with KM_AUTOMERGE_APP=1 and no token merges with GITHUB_TOKEN, then fails the run" || no "act App unminted (exit $rc: $out; $(writes))"
+{ [ "$rc" = 1 ] && ! writes | grep -q "^PUT pulls_9_merge" && writes | grep -q "^POST issues_9_comments .*Not merged by the automerge workflow: .*no App token was minted" \
+  && grep -q "::error::KM_AUTOMERGE_APP is 1 but no App token was minted: nothing merged" <<<"$out"; } \
+  && ok "act with KM_AUTOMERGE_APP=1 and no token merges nothing, says so and fails the run" || no "act App unminted (exit $rc: $out; $(writes))"
 setup 93; MERGE_TOKEN="" APP=1 act ""
 { [ "$rc" = 0 ] && ! writes | grep -q "^PUT"; } && ok "act on a declined verdict fails nothing for want of a token" || no "act App declined (exit $rc; $(writes))"
 # the workflow itself: only act names the environment and the secrets; the token is minted for this
