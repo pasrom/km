@@ -27,8 +27,8 @@ and prints a pointer (paste back into personal scratch instead of keeping a copy
     untouched) if it would be invalid. A source in another repo or a non-article (README/index/...)
     is left untouched. Runs only after the promote passes the gate.
   * Cross-repo promote (source OUTSIDE this repo or inside a mounted brain, e.g. a personal brain ->
-    a team brain): --author is REQUIRED (the target's author_default would mis-attribute the source's
-    author); related/sources/translates/project/evidence and a non-web resource: are dropped (they
+    a team brain): --author is required where the source names no author (the target's author_default is
+    not used for it); related/sources/translates/project/evidence and a non-web resource: are dropped (they
     reference the source), and any body link that does NOT resolve in the target is refused (a dead
     link / a leaked source path; code fences excluded). --replace keeps the existing doc's author.
     --ticket (optional, any key, need not be a Jira ticket) stamps the `ticket` field.
@@ -311,7 +311,7 @@ def main() -> int:
         if not author and not cross_repo:   # the target's author_default only applies to its OWN notes
             author = _nz(SCHEMA.get("author_default"))
         if not author:
-            hint = ("cross-repo promote must set --author (the target's author_default would mis-attribute the source's author)"
+            hint = ("the source names none, and a cross-repo promote does not use the target's author_default: pass --author"
                     if cross_repo else
                     "pass --author, give the source an author, or set a string author_default in schema.local.yaml")
             print(f"promote: REFUSED — no author; {hint}.")

@@ -252,11 +252,15 @@ km promote --root "$T" "nd-author" "$T/plain2.txt" --folder bms --type note >/de
 { [ $? -eq 2 ] && [ ! -f "$T/bms/nd-author.md" ]; } && ok "non-string author_default refused" || no "non-string author_default refused"
 printf '%s' "$BASE_LOCAL" > "$T/schema.local.yaml"
 
-# X1: cross-repo promote (source OUTSIDE the repo) requires --author (no silent author_default)
+# X1: cross-repo promote (source OUTSIDE the repo) of a note that names no author requires --author (no silent author_default)
 XSRC="$(mktemp -d)"
 printf -- '---\ntype: note\ntitle: X\ntimestamp: 2026-08-26\nstatus: draft\ntags: [t]\nrelated: [foo.md]\nproject: p\n---\nplain body\n' > "$XSRC/x.md"
-km promote --root "$T" "xr-noauth" "$XSRC/x.md" --folder bms >/dev/null 2>&1
-{ [ $? -eq 2 ] && [ ! -f "$T/bms/xr-noauth.md" ]; } && ok "cross-repo without --author refused" || no "cross-repo without --author refused"
+out="$(km promote --root "$T" "xr-noauth" "$XSRC/x.md" --folder bms 2>&1)"; rc=$?
+{ [ "$rc" = 2 ] && [ ! -f "$T/bms/xr-noauth.md" ] && out_has "the source names none, and a cross-repo promote does not use the target's author_default: pass --author"; } && ok "cross-repo without --author refused" || no "cross-repo without --author refused ($rc: $out)"
+# ... and one that names its author keeps it, with no flag: the target's author_default (RPA) is not used
+printf -- '---\ntype: note\ntitle: N\ntimestamp: 2026-08-26\nauthor: MSO\nstatus: draft\ntags: [t]\n---\nplain body\n' > "$XSRC/named.md"
+out="$(km promote --root "$T" "xr-named" "$XSRC/named.md" --folder bms 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && grep -qx "author: MSO" "$T/bms/xr-named.md"; } && ok "cross-repo: the author the source names is kept without --author" || no "cross-repo author from the source ($rc: $out)"
 
 # X2: cross-repo with --author strips source-repo refs (related/project) and sets --ticket
 km promote --root "$T" "xr-ok" "$XSRC/x.md" --folder bms --author MSO --ticket ABC-9 >/dev/null 2>&1
