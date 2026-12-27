@@ -71,9 +71,16 @@ jobs:
 
       # actions/checkout registers the workspace as a safe directory in a HOME that exists only for
       # its own step; later steps run with the real HOME and git then refuses the repository as
-      # dubiously owned.
+      # dubiously owned. So the later steps get a global git config of this job's own that holds this one
+      # entry, and neither the runner's global or system config nor the workspace's hooks, which a
+      # self-hosted runner may keep from an earlier job. A file, not /dev/null: checkout's cleanup at the
+      # end of the job writes to the global config.
       - name: Trust the workspace
-        run: git config --global --add safe.directory "$PWD"
+        run: |
+          cfg=$(mktemp)
+          git config --file "$cfg" safe.directory "$PWD"
+          printf '%s\n' "GIT_CONFIG_GLOBAL=$cfg" GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null >> "$GITHUB_ENV"
 
       # The token resolve gets reads only these repositories: the mounted ones of this brain's
       # owner. None: no environment, no token, nothing to do.
@@ -113,7 +120,11 @@ jobs:
           persist-credentials: false
 
       - name: Trust the workspace          # as in mounts
-        run: git config --global --add safe.directory "$PWD"
+        run: |
+          cfg=$(mktemp)
+          git config --file "$cfg" safe.directory "$PWD"
+          printf '%s\n' "GIT_CONFIG_GLOBAL=$cfg" GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null >> "$GITHUB_ENV"
 
       # Not set up yet (see the top): say so and stop, rather than fail every morning.
       - name: Check the app's secrets
@@ -149,12 +160,13 @@ jobs:
           GH_PIN_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The token reaches git through the environment of these calls only, never in argv.
+          # The token reaches git through the environment of these calls only, for github.com only, never
+          # in argv; entry 0 is the hooks setting of Trust the workspace.
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           authgit() {
-            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
-              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git "$@"
+            GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $auth" git "$@"
           }
           # The pull request branch as it stands, if there is one. Exit 2 is "no such branch"; any
           # other failure fails the job rather than passing for a missing branch.
@@ -233,7 +245,11 @@ jobs:
           persist-credentials: false
 
       - name: Trust the workspace          # as in mounts
-        run: git config --global --add safe.directory "$PWD"
+        run: |
+          cfg=$(mktemp)
+          git config --file "$cfg" safe.directory "$PWD"
+          printf '%s\n' "GIT_CONFIG_GLOBAL=$cfg" GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null >> "$GITHUB_ENV"
 
       - name: Commit and push the bump branch
         env:
@@ -250,12 +266,12 @@ jobs:
           # Force: the branch is regenerated on every run rather than accumulating one commit per
           # day, which also drops any commit pushed onto it by hand. The lease holds it to the head
           # resolve saw (empty: the branch must not exist), so at least a commit pushed while this
-          # run is under way is not lost. The token reaches git for this push only.
+          # run is under way is not lost. The token reaches git for this push only, as in resolve.
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           authgit() {
-            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
-              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git "$@"
+            GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $auth" git "$@"
           }
           authgit push -q --force-with-lease="refs/heads/$BRANCH:$PROPOSED" origin "HEAD:refs/heads/$BRANCH"
 
