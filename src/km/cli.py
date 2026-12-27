@@ -30,7 +30,7 @@ from km.pins import read_pins, repo_url, version_key
 COMMANDS = {
     "validate": ("km.validate", "check frontmatter, links, the gate and index completeness"),
     "gen-index": ("km.gen_index", "refresh the generated '## Documents' lists in _index.md, creating a missing index in a brain that has them, and the mounted-repositories table in CONVENTIONS.md (--check for CI)"),
-    "demote": ("km.demote", "demote served docs past review_by (--apply to write)"),
+    "demote": ("km.demote", "demote served docs past review_by (--apply to write), or send the named docs back to review"),
     "serve": ("km.serve", "build the served bundle under dist/served/"),
     "promote": ("km.promote", "create a review doc in the brain from a note, which stays as it is (--stub-source: becomes a stub); or `promote stub`"),
     "approve": ("km.approve", "sign review docs off as accepted (--by WHO)"),

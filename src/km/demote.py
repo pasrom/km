@@ -42,9 +42,11 @@ def send_back_docs(docs: list[str]) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="km demote", allow_abbrev=False)
+    ap = argparse.ArgumentParser(prog="km demote", allow_abbrev=False,
+                                 description="Without docs: list the accepted docs past review_by, with --apply send them back to "
+                                             "review. With docs: send those back to review now, whatever their date.")
     ap.add_argument("docs", nargs="*", help="accepted docs to send back to review now")
-    ap.add_argument("--apply", action="store_true", help="demote the docs past review_by (without docs: dry-run)")
+    ap.add_argument("--apply", action="store_true", help="send the docs past review_by back to review; not together with docs")
     a = ap.parse_args()
     if a.docs:
         if a.apply:

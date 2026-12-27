@@ -53,7 +53,7 @@ UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 HELP = """\
 bring this copy of the brain up to its upstream (the remote `upstream`, else the parent of a fork,
 else origin), by fast-forward only:
-  - the default branch, when it is checked out and the tree has no uncommitted changes;
+  - the default branch, when it is checked out and no tracked file has uncommitted changes;
   - a fork's default branch on the host (gh repo sync; a plain push only without gh; never a force);
   - the mounted brains, to the commit the brain pins when they are behind it (a pin never moves here).
 A work branch, a dirty tree or a branch that diverged is reported, never rebased or reset."""
