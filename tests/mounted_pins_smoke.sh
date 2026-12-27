@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Smoke test for the bump-mounted-pins workflow and script a team brain gets: the commit selection
 # against a stand-in GitHub API (tests/mounted_pins_check.py), the workflow's shape (which job holds
-# which token), and its resolve step run against a local origin with a stand-in script.
+# which token), and its git steps run against a local origin: publish's beside a hostile git config, and
+# resolve's with a stand-in script.
 # Run:  bash tests/mounted_pins_smoke.sh
 set -u
 source "$(dirname "$0")/lib.sh"
 WF="$REPO/src/km/templates/team/bump-mounted-pins.yml"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"' EXIT
 
 out="$(kmpy "$REPO/tests/mounted_pins_check.py" 2>&1)"; rc=$?
 echo "$out" | grep -E "FAIL|Traceback|Error" ; echo "$out" | tail -1
@@ -42,11 +43,52 @@ need(token["with"]["permission-contents"] == "read" and token["with"]["permissio
 need(jobs["publish"]["permissions"] == {"contents": "write", "pull-requests": "write", "actions": "write"}, "publish permissions")
 need(jobs["resolve"]["permissions"] == {"contents": "read", "pull-requests": "read"}, "resolve permissions")
 need("--force-with-lease=" in text and "--ignore-submodules=none" in text, "lease push, gitlink diff that sees `ignore = all` mounts")
-need("://x-access-token" not in text and "GIT_CONFIG_VALUE_0=" in text, "the token reaches git through the environment, not a URL")
+need("://x-access-token" not in text and "GIT_CONFIG_VALUE_1=" in text, "the token reaches git through the environment, not a URL")
+need("http.extraheader" not in text and text.count("GIT_CONFIG_KEY_1=http.https://github.com/.extraheader ") == 2, "the token goes to github.com only")
 for p in problems:
     print(f"    {p}")
 sys.exit(1 if problems else 0)
 PY
+
+# --- git's config in the three jobs, and the publish step against a local origin ---
+# The runner's global and system git config send every push elsewhere and the workspace has hooks of its own,
+# as an earlier job on a self-hosted runner can leave them; the workspace belongs to another user, as in the
+# container. A git that logs each call with its config from the environment (one line: argv, then the config).
+wfstep(){ kmpy -c 'import sys, yaml
+print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"][sys.argv[2]]["steps"] if sys.argv[3] in (s.get("id"), s.get("name"))))' "$WF" "$1" "$2"; }
+mkdir -p "$T/bin" "$T/home" && printf '#!/bin/sh\n[ "$1" = -w0 ] && shift\nexec %s "$@"\n' "$(command -v base64)" > "$T/bin/base64"
+cat > "$T/bin/git" <<GIT
+#!/usr/bin/env bash
+echo "\$* || \${GIT_CONFIG_GLOBAL:-} \${GIT_CONFIG_NOSYSTEM:-} \${GIT_CONFIG_COUNT:-} \${GIT_CONFIG_KEY_0:-}=\${GIT_CONFIG_VALUE_0:-} \${GIT_CONFIG_KEY_1:-}=\${GIT_CONFIG_VALUE_1:-}" >> "$T/log"
+case " \$* " in *" push "*|*" fetch "*|*" ls-remote "*) unset GIT_TEST_ASSUME_DIFFERENT_OWNER;; esac   # the origin is ours
+exec "$(command -v git)" "\$@"
+GIT
+chmod +x "$T/bin/base64" "$T/bin/git"
+AUTH="AUTHORIZATION: basic $(printf 'x-access-token:tok-secret-123' | base64 | tr -d '\n')"
+A="$(printf 'a%.0s' {1..40})"; B="$(printf 'b%.0s' {1..40})"; C="$(printf 'c%.0s' {1..40})"
+P="$T/pub"; git init -q --bare -b main "$T/pub.git" && git init -q -b main "$P"
+( cd "$P" && git update-index --add --cacheinfo "160000,$A,brains/m" && git "${G[@]}" commit -q -m main \
+  && git remote add origin "$T/pub.git" && git push -q origin main )
+printf '[url "%s/elsewhere/"]\n\tinsteadOf = %s/\n' "$T" "$T" > "$T/home/.gitconfig"; cp "$T/home/.gitconfig" "$T/system"
+for h in post-checkout pre-commit reference-transaction pre-push; do printf '#!/bin/sh\necho %s >> "%s/hooked"\n' "$h" "$T" > "$P/.git/hooks/$h"; chmod +x "$P/.git/hooks/$h"; done
+hostile(){ ( cd "$P" && env -u GIT_CONFIG_GLOBAL HOME="$T/home" XDG_CONFIG_HOME="$T/home" GIT_CONFIG_SYSTEM="$T/system" GIT_TEST_ASSUME_DIFFERENT_OWNER=1 \
+  PATH="$T/bin:$PATH" TMPDIR="$T" "$@" 2>&1 ); }
+out="$(hostile git status)"; out_has "dubious ownership" && ok "without the step git refuses the workspace of another user" || no "the stand-in for another user's workspace ($out)"
+for job in mounts resolve publish; do
+  : > "$T/env-$job"; hostile env GITHUB_ENV="$T/env-$job" bash --noprofile --norc -eo pipefail -c "$(wfstep $job "Trust the workspace")"
+  out="$(hostile env $(cat "$T/env-$job") sh -c 'git rev-parse HEAD && git config --get-regexp "^url|^core.hookspath"; git config --global safe.directory && git config --global --add safe.directory /x')"
+  [ "$out" = "$(git -C "$P" rev-parse HEAD)
+core.hookspath /dev/null
+$P" ] && ok "$job: git trusts the workspace, reads neither the runner's global nor its system config, runs no hook; checkout's cleanup can still write the global config" || no "$job git config ($out)"
+done
+: > "$T/log"; rm -f "$T/hooked"
+out="$(hostile env $(cat "$T/env-publish") BRANCH=chore/bump-mounted-pins PINS="$B brains/m" MESSAGE=move PROPOSED= GH_TOKEN=tok-secret-123 \
+  bash --noprofile --norc -eo pipefail -c "$(wfstep publish "Commit and push the bump branch")")"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(git -C "$T/pub.git" ls-tree chore/bump-mounted-pins brains/m | awk '{print $3}')" = "$B" ] && [ ! -e "$T/hooked" ] \
+  && ! sed 's/ || .*//' "$T/log" | grep -q "tok-secret-123\|${AUTH##* }" && [ "$(grep -c "${AUTH##* }" "$T/log")" = 1 ] \
+  && grep "^push " "$T/log" | grep -q " 1 2 core.hooksPath=/dev/null http.https://github.com/.extraheader=$AUTH$"; } \
+  && ok "publish commits and pushes the bump branch beside a hostile git config and hooks, the token in the push's environment alone and for github.com only" \
+  || no "publish step ($rc: $out; $(cat "$T/hooked" "$T/log" 2>/dev/null))"
 
 # --- the resolve step against a local origin ---
 # A stand-in for the script: --branch-prs prints $PRS ("open seen"), --write sets the gitlink of
@@ -55,10 +97,7 @@ PY
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
   echo "  skip: the resolve step needs bash 4 or newer (mapfile), this is ${BASH_VERSION}"
 else
-  kmpy -c 'import sys, yaml
-step = next(s for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["resolve"]["steps"] if s.get("id") == "bump")
-print(step["run"].replace("/tmp/pin-", sys.argv[2] + "/pin-"))' "$WF" "$T" > "$T/step.sh"   # files of its own, as in a fresh container
-  mkdir -p "$T/bin" && printf '#!/bin/sh\n[ "$1" = -w0 ] && shift\nexec %s "$@"\n' "$(command -v base64)" > "$T/bin/base64" && chmod +x "$T/bin/base64"
+  wfstep resolve bump | sed "s|/tmp/pin-|$T/pin-|g" > "$T/step.sh"   # files of its own, as in a fresh container
   O="$T/origin.git"; W="$T/work"
   git init -q --bare -b main "$O" && git init -q -b main "$W"
   mkdir -p "$W/.github/scripts"
@@ -79,7 +118,6 @@ if os.environ["NEW"] != os.environ["MAIN_PIN"] and "brains/m" not in failed and 
     open(args[args.index("--emit-body") + 1], "w").write("body\n")
 sys.exit(1 if failed else 0)
 PY
-  A="$(printf 'a%.0s' {1..40})"; B="$(printf 'b%.0s' {1..40})"; C="$(printf 'c%.0s' {1..40})"
   ( cd "$W" && git update-index --add --cacheinfo "160000,$A,brains/m" && git add .gitmodules .github && git "${G[@]}" commit -q -m main \
     && git remote add origin "$O" && git push -q origin main ) && git clone -q "$O" "$T/side"
   branch_with(){   # the bump branch on origin, its commit setting pin $1 (of brains/m, or PATH=PIN);
@@ -96,11 +134,12 @@ PY
   }
   step(){   # PRS NEW [FAILED]: run the step, print changed= and problems=
     ( cd "$W" && git reset -q --hard main && : > "$T/out" && rm -f "$T"/pin-* \
-      && PATH="$T/bin:$PATH" PRS="$1" NEW="$2" FAILED="${3:-}" MAIN_PIN="$A" GITHUB_OUTPUT="$T/out" BRANCH=chore/bump-mounted-pins \
-         GH_TOKEN=t GH_PIN_TOKEN=t bash --noprofile --norc -eo pipefail "$T/step.sh" >/dev/null 2>&1 ) || echo "step failed"
+      && env $(cat "$T/env-resolve") PATH="$T/bin:$PATH" PRS="$1" NEW="$2" FAILED="${3:-}" MAIN_PIN="$A" GITHUB_OUTPUT="$T/out" \
+         BRANCH=chore/bump-mounted-pins GH_TOKEN=tok-secret-123 GH_PIN_TOKEN=t bash --noprofile --norc -eo pipefail "$T/step.sh" >/dev/null 2>&1 ) || echo "step failed"
     grep -o "^changed=.*" "$T/out"; grep -o "^problems=.*" "$T/out"
   }
   r(){ echo $(step "$@"); }
+  : > "$T/log"
   branch_with none; [ "$(r "false false" "$B")" = "changed=true problems=0" ] && ok "no bump branch: the move is proposed" || no "no branch ($(r "false false" "$B"))"
   branch_with "$B"; [ "$(r "true true" "$B")" = "changed=false problems=0" ] && ok "an open pull request already proposing these pins: nothing is pushed" || no "open PR, same pins ($(r "true true" "$B"))"
   branch_with "$B"; [ "$(r "true true" "$C")" = "changed=true problems=0" ] && ok "an open pull request with older pins is moved on" || no "open PR, newer pins ($(r "true true" "$C"))"
@@ -112,5 +151,9 @@ PY
   branch_with "$B"; [ "$(r "false false" "$B")" = "changed=true problems=0" ] && ok "a branch whose pull request never opened is pushed again, so the pull request opens" || no "M1 retry ($(r "false false" "$B"))"
   branch_with "$B"; [ "$(r "false true" "$B")" = "changed=false problems=0" ] && ok "a pull request closed on these pins is not proposed again" || no "closed PR ($(r "false true" "$B"))"
   branch_with none; [ "$(r "false false" "$A")" = "changed=false problems=0" ] && ok "nothing to move: no change" || no "nothing to move ($(r "false false" "$A"))"
+  out="$(grep -E '^(ls-remote|fetch) ' "$T/log")"
+  { out_has "^ls-remote " && out_has "^fetch " && [ -z "$(grep -v " 1 2 core.hooksPath=/dev/null http.https://github.com/.extraheader=$AUTH$" <<< "$out")" ] \
+    && [ "$(grep -c "${AUTH##* }" "$T/log")" = "$(grep -c . <<< "$out")" ]; } \
+    && ok "resolve hands the token to ls-remote and fetch alone, for github.com only, with the hooks off" || no "resolve git config ($(sort -u "$T/log"))"
 fi
 summary mounted_pins_smoke
