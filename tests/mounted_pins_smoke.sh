@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test for the bump-mounted-pins workflow and script a team brain gets: the commit selection
 # against a stand-in GitHub API (tests/mounted_pins_check.py), the workflow's shape (which job holds
-# which token), and its git steps run against a local origin: publish's beside a hostile git config, and
-# resolve's with a stand-in script.
+# which token), the step that empties the workspace, and its git steps run against a local origin:
+# publish's beside a hostile git config, and resolve's with a stand-in script.
 # Run:  bash tests/mounted_pins_smoke.sh
 set -u
 source "$(dirname "$0")/lib.sh"
@@ -32,6 +32,8 @@ for name, job in jobs.items():
     need(all(s.get("with", {}).get("persist-credentials") is False for s in job["steps"] if s.get("uses", "").startswith("actions/checkout")),
          f"{name}: checkout keeps no credentials")
     need(not any("pip " in s.get("run", "") for s in job["steps"]), f"{name}: installs no Python package")
+    need(job["steps"][0] == {"name": "Empty the workspace", "run": 'find "${GITHUB_WORKSPACE:?}/" -mindepth 1 -maxdepth 1 -exec rm -rf {} +'},
+         f"{name}: the workspace is emptied first, always, and a failure fails the job")
     secrets = "secrets." in yaml.safe_dump(job)
     need(secrets == (name == "resolve"), f"{name}: {'reads' if name == 'resolve' else 'never reads'} the app's secrets")
     need(("environment" in job) == (name == "resolve"), f"{name}: environment only where the key is")
@@ -50,12 +52,33 @@ for p in problems:
 sys.exit(1 if problems else 0)
 PY
 
+wfstep(){ kmpy -c 'import sys, yaml
+print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"][sys.argv[2]]["steps"] if sys.argv[3] in (s.get("id"), s.get("name"))))' "$WF" "$1" "$2"; }
+
+# --- an earlier job's repository in the workspace ---
+# The step runs in another directory. Without GITHUB_WORKSPACE it must not start find or rm: stand-ins note a call.
+mkdir -p "$T/stub" "$T/cwd"
+for c in find rm; do printf '#!/bin/sh\necho "%s $*" >> "%s/called"\n' "$c" "$T" > "$T/stub/$c"; chmod +x "$T/stub/$c"; done
+for job in mounts resolve publish; do
+  wfstep $job "Empty the workspace" > "$T/empty.sh"; W="$T/a workspace"; mkdir -p "$W/brains/m" "$T/cwd"; touch "$W/.hidden" "$W/brains/m/f" "$T/cwd/kept" "$T/kept"
+  git init -q "$W" && printf '#!/bin/sh\n' > "$W/.git/hooks/post-checkout"
+  empty(){ ( cd "$T/cwd" && env "$@" bash --noprofile --norc -eo pipefail "$T/empty.sh" 2>&1 ); }
+  rm -f "$T/called"
+  for v in "-u GITHUB_WORKSPACE" "GITHUB_WORKSPACE="; do empty $v PATH="$T/stub:$PATH" >/dev/null && echo "passed with $v" >> "$T/called"; done
+  if [ -e "$T/called" ]; then no "$job: GITHUB_WORKSPACE unset or empty ($(cat "$T/called"))"; continue; fi
+  ok "$job: with GITHUB_WORKSPACE unset or empty the step fails and removes nothing"
+  out="$(empty GITHUB_WORKSPACE="$W")"; rc=$?
+  { [ "$rc" = 0 ] && [ -d "$W" ] && [ -z "$(ls -A "$W")" ] && [ -e "$T/cwd/kept" ] && [ -e "$T/kept" ]; } \
+    && ok "$job: an earlier job's repository, its hooks and .git/config are gone before checkout, nothing else is" || no "$job: empty the workspace ($rc: $out; $(ls -A "$W"))"
+  mkdir -p "$W/.git/hooks"; ln -sfn "$W" "$T/link"; out="$(empty GITHUB_WORKSPACE="$T/link")"; rc=$?
+  { [ "$rc" = 0 ] && [ -L "$T/link" ] && [ -d "$W" ] && [ -z "$(ls -A "$W")" ]; } \
+    && ok "$job: a workspace that is a symbolic link is emptied too" || no "$job: a linked workspace ($rc: $out; $(ls -A "$W"))"
+done
+
 # --- git's config in the three jobs, and the publish step against a local origin ---
 # The runner's global and system git config send every push elsewhere and the workspace has hooks of its own,
 # as an earlier job on a self-hosted runner can leave them; the workspace belongs to another user, as in the
 # container. A git that logs each call with its config from the environment (one line: argv, then the config).
-wfstep(){ kmpy -c 'import sys, yaml
-print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"][sys.argv[2]]["steps"] if sys.argv[3] in (s.get("id"), s.get("name"))))' "$WF" "$1" "$2"; }
 mkdir -p "$T/bin" "$T/home" && printf '#!/bin/sh\n[ "$1" = -w0 ] && shift\nexec %s "$@"\n' "$(command -v base64)" > "$T/bin/base64"
 cat > "$T/bin/git" <<GIT
 #!/usr/bin/env bash

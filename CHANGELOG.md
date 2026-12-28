@@ -27,7 +27,7 @@ Fixed:
 
 - `km gen-index` skips examples in code fences, and escapes `#` and `?` in links.
 - `km promote` never overwrites a temporary file of yours.
-- bump-mounted-pins runs git without the runner's config and hooks.
+- bump-mounted-pins runs git without the runner's config and hooks, and empties the workspace first, which a self-hosted runner may keep from an earlier job.
 - `/km pr` records another person's approval only for a page without uncommitted changes.
 - `km serve` fills `updated` for a page that gives `date`. Before, it was empty.
 - Automerge's comment says that it checks again when ci passes, not when ci completes.

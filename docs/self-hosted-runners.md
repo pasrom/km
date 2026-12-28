@@ -45,7 +45,7 @@ A plain Ubuntu 24.04 VM with git, curl and tar is enough for a brain without App
 | For | The runner needs |
 | --- | --- |
 | Every workflow | git, curl, tar, and access to GitHub and PyPI |
-| bump-mounted-pins | Docker, usable by the runner's user, since its jobs run in a container. Without Docker, set the repository variable `MOUNTED_PINS_RUNNER` to `ubuntu-latest`, and it stays on GitHub's runners. |
+| bump-mounted-pins | Docker, usable by the runner's user, since its jobs run in a container. Without Docker, set the repository variable `MOUNTED_PINS_RUNNER` to `ubuntu-latest`, and it stays on GitHub's runners. Its files in the workspace belong to the container's user, root: on a runner that keeps its workspace, the next workflow's checkout can fail on them. Use an ephemeral runner, or the same variable. |
 | automerge with its App (`KM_AUTOMERGE_APP`), and signoff | `gh` and `jq` in the image, see below |
 | dashboard | A `python3` for its publish job, which runs no km |
 
