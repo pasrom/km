@@ -1,6 +1,6 @@
 # schema.local.yaml: repo-specific overlay for the <BRAIN> (team served knowledge base).
 # Merged OVER km's base schema by `km validate`. Lists here EXTEND the base lists; dict keys
-# (meta, fields, type_rules) are shallow-merged. Owned by this repo; `km upgrade` leaves it alone.
+# (meta, fields, type_rules) are merged, a known field's entry rule by rule. Owned by this repo; `km upgrade` leaves it alone.
 
 meta:
   profile: "<profile>"
@@ -50,7 +50,7 @@ status_rules:
 # does not expire and needs no review_by. Only the types named here change km's defaults (see CONVENTIONS.md).
 # review_by_default: {note: 90}
 
-# Repo-only fields (shallow-merged over the base schema).
+# Repo-only fields (merged over the base schema).
 fields:
   ticket:                 # provenance to the work item this doc came from
     required: false

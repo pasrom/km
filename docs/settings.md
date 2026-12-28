@@ -52,7 +52,15 @@ They live in an environment, never in the repository's own secrets. How to creat
 
 ## schema.local.yaml
 
-The file is the brain's own. km merges it over its [base schema](../src/km/schema.base.yaml): lists are added to the base lists, and mappings are merged one key deep. So an entry under `fields:` for a field that km knows replaces all its rules: repeat those you want to keep. `km validate` checks the settings and stops on a value it cannot use.
+The file is the brain's own. km merges it over its [base schema](../src/km/schema.base.yaml): lists are added to the base lists, and mappings are merged one key deep. `km validate` checks the settings and stops on a value it cannot use.
+
+An entry under `fields:` for a field that km knows is merged rule by rule (from 1.28.0):
+
+- A rule that you give replaces km's. An `enum` too: list every value you want to allow.
+- A rule that you leave empty is removed. `enum:` without a value allows any value. Write `required: false` for a field that may be missing.
+- All other rules of the field stay.
+
+Up to 1.27.1 the entry replaces all rules of the field, so a brain that pins such a version repeats those it wants to keep. When you move an older brain, check each such entry: a rule it left out applies again.
 
 ### People and sign-off
 
@@ -75,7 +83,7 @@ The file is the brain's own. km merges it over its [base schema](../src/km/schem
 | `index_skip_prefixes` | Folders left out of the index check | Unset |
 | `skip_prefixes` | Folders whose files are no pages | Unset, so `brains/` |
 | `exempt_files`, `reserved_no_frontmatter` | More file names that need no frontmatter, or must have none | Unset, so km's own |
-| `fields` | More fields, or an alias for one | Adds `ticket` |
+| `fields` | More fields, other rules for a field, or an alias for one | Adds `ticket` |
 | `type_rules`, `type_rules_soft` | Fields a type must have, or should have | Unset, so km's own |
 | `status_rules` | Fields a status requires (an error), or recommends or forbids (a warning) | `accepted_requires: [owner, review_by]` |
 | `gate` | The gate, below | On |

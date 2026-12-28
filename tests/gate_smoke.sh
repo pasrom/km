@@ -599,6 +599,24 @@ ovl 'status_rules:\n  acepted_requires:\n'; out="$(errs "$T/ap/a6.md")"; rc=$?
 ovl 'fields:\n  status:\n'; doc "$T/ap/o1.md" bogus ''
 out="$(errs "$T/ap/o1.md")"; rc=$?
 { [ "$rc" = 1 ] && ! out_has Traceback; } && ok "overlay: a field left empty keeps its base spec" || no "overlay: empty field spec ($rc: $out)"
+# an entry for a field km knows merges rule by rule: rules it does not name stay
+nost(){ sed -i.bak '/^status:/d' "$T/ap/o1.md" && rm -f "$T/ap/o1.md.bak"; }
+ovl 'fields:\n  status:\n    alias: state\n'; out="$(errs "$T/ap/o1.md")"
+nost; out2="$(errs "$T/ap/o1.md")"; printf -- '---\nstate: bogus\n' > "$T/o1.head"; sed 1d "$T/ap/o1.md" >> "$T/o1.head"; mv "$T/o1.head" "$T/ap/o1.md"; out3="$(errs "$T/ap/o1.md")"
+{ grep -q "status='bogus'" <<< "$out" && grep -q "required field 'status' absent" <<< "$out2" && grep -q "status='bogus'" <<< "$out3"; } \
+  && ok "overlay: a field given only an alias keeps its enum and required, for the alias too" || no "overlay: alias only ($out / $out2 / $out3)"
+ovl 'fields:\n  status:\n    enum: [draft, bogus]\n'; doc "$T/ap/o1.md" bogus ''; doc "$T/ap/o2.md" review ''
+{ V "$T/ap/o1.md" && errs "$T/ap/o2.md" | grep -q "status='review'"; } \
+  && ok "overlay: an enum replaces km's, it does not extend it" || no "overlay: enum replaced ($(errs "$T/ap/o1.md" "$T/ap/o2.md"))"
+nost; errs "$T/ap/o1.md" | grep -q "required field 'status' absent" \
+  && ok "overlay: ...and the field stays required" || no "overlay: required beside an enum ($(errs "$T/ap/o1.md"))"
+ovl 'fields:\n  tags:\n    required: false\n  timestamp:\n    alias:\n  language:\n    enum:\n'
+doc "$T/ap/o1.md" review ''; sed -i.bak '/^tags:/d; s/^language: en/language: fr/' "$T/ap/o1.md" && rm -f "$T/ap/o1.md.bak"
+doc "$T/ap/o2.md" review ''; sed -i.bak 's/^timestamp:/date:/; s/^tags:.*/tags: text/' "$T/ap/o2.md" && rm -f "$T/ap/o2.md.bak"
+out="$(errs "$T/ap/o2.md")"
+{ V "$T/ap/o1.md" && grep -q "tags must be a list" <<< "$out" && grep -q "required field 'timestamp' absent" <<< "$out"; } \
+  && ok "overlay: required: false and an empty enum or alias drop that rule alone" || no "overlay: dropped rules ($(errs "$T/ap/o1.md") / $out)"
+rm -f "$T/ap/o2.md"
 rm -f "$T/ap/o1.md"
 rbd
 AUD=customer doc "$T/ap/p3.md" review ''
@@ -822,7 +840,7 @@ out="$(km approve --root "$T" "$T/ap/r13.md" --by RPA 2>&1)"; rc=$?
 out="$(km promote --root "$T" rb-bad "$T/rsrc.txt" --folder ap --type note --author X 2>&1)"; rc=$?
 { [ "$rc" = 2 ] && out_has "review_by_default maps a type" && [ ! -e "$T/ap/rb-bad.md" ]; } \
   && ok "review_by_default: promote refuses a bad table" || no "promote with a bad table ($rc: $out)"
-rbd 'fields:\n  type:\n    required: true\nreview_by_default:\n  playbook: 30\n'
+rbd 'fields:\n  type:\n    enum:\nreview_by_default:\n  playbook: 30\n'
 V "$T/ap/r6.md" && ok "review_by_default: a schema without a type enum takes any type as a key" || no "review_by_default: no type enum ($(errs "$T/ap/r6.md"))"
 rbd
 RB=2020-01-01 TYPE=decision doc "$T/ap/r14.md" review ''

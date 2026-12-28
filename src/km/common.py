@@ -1,5 +1,5 @@
 """What every km command shares: the brain's root, the merged schema (km's own base overlaid by the
-brain's schema.local.yaml; lists extend, dicts shallow-merge), frontmatter parsing, the tracked-file
+brain's schema.local.yaml, see _merge), frontmatter parsing, the tracked-file
 list and what counts as an article. One loader for all commands, so none of them acts on a different
 configuration than the validator checks; a broken schema file stops the run.
 """
@@ -54,7 +54,9 @@ def _load(p: Path) -> dict | None:
 def _merge(base: dict, local: dict | None) -> dict:
     """The overlay on km's base. A base key the overlay leaves empty (YAML null: what remains when
     every entry under it is commented out) keeps the base value, at the top and one level down (a field).
-    In `review_by_default` an entry's null is a value (the type does not expire), so it overrides."""
+    In `review_by_default` an entry's null is a value (the type does not expire), so it overrides.
+    An entry of `fields` for a field km knows merges rule by rule: a rule it gives replaces km's (an
+    `enum` too, it does not extend), one it gives as null is removed (by _specs), the others stay."""
     out = dict(base)
     for k, v in (local or {}).items():
         cur = out.get(k)
@@ -64,6 +66,9 @@ def _merge(base: dict, local: dict | None) -> dict:
             out[k] = cur + v
         elif isinstance(v, dict) and isinstance(cur, dict):
             keep_null = k == "review_by_default"
+            if k == "fields":
+                v = {f: {**cur[f], **spec} if isinstance(spec, dict) and isinstance(cur.get(f), dict) else spec
+                     for f, spec in v.items()}
             out[k] = {**cur, **{kk: vv for kk, vv in v.items() if vv is not None or keep_null or kk not in cur}}
         else:
             out[k] = v

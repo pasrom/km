@@ -22,6 +22,7 @@ Changed:
 - A key given twice, an impossible date, a frontmatter that expands without end, a `reviewed_by` entry that is not text and a file argument that is not there are errors.
 - The level, the audience in `km serve` and `km list --audience`, and the sign-off digest read a field through its alias.
 - `km search` names shared resources in its coverage.
+- An entry under `fields:` in `schema.local.yaml` for a field that km knows is merged rule by rule. Before, it replaced the field's rules, so an entry with only an `alias` switched off the check of the values. An entry that left out a rule to drop it now says so: `enum:` without a value, or `required: false`.
 
 Fixed:
 
