@@ -47,6 +47,11 @@ need(jobs["resolve"]["permissions"] == {"contents": "read", "pull-requests": "re
 need("--force-with-lease=" in text and "--ignore-submodules=none" in text, "lease push, gitlink diff that sees `ignore = all` mounts")
 need("://x-access-token" not in text and "GIT_CONFIG_VALUE_1=" in text, "the token reaches git through the environment, not a URL")
 need("http.extraheader" not in text and text.count("GIT_CONFIG_KEY_1=http.https://github.com/.extraheader ") == 2, "the token goes to github.com only")
+for name, first in (("resolve", "authgit ls-remote"), ("publish", "authgit push")):
+    run = [ln.strip() for ln in next(s["run"] for s in jobs[name]["steps"] if first in s.get("run", "")).splitlines()]
+    at = lambda start: next((i for i, ln in enumerate(run) if ln.startswith(start)), -1)
+    mask = 'echo "::add-mask::$auth"'
+    need(mask in run and -1 < at("auth=$(") < run.index(mask) < at("authgit()"), f"{name}: the encoded token is masked in the log before git gets it")
 for p in problems:
     print(f"    {p}")
 sys.exit(1 if problems else 0)
