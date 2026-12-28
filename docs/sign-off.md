@@ -95,15 +95,16 @@ This is from 1.28.0. Examples are YAML that does not parse, or a date such as 20
 
 ### Field aliases
 
-`schema.local.yaml` can declare another name for a field. Repeat the rules that the field has in km's base schema: the entry replaces them, and without `enum` any value passes.
+`schema.local.yaml` can declare another name for a field:
 
 ```yaml
 fields:
   audience:
-    required: false
-    enum: [internal, customer]
     alias: aud
+    enum: [internal, customer]
 ```
+
+From 1.28.0 `alias` alone is enough: the field keeps its other rules. Up to 1.27.1 the entry replaces them, so repeat them: without `enum` any value passes. See [schema.local.yaml](settings.md#schemalocalyaml).
 
 The sign-off check fails a pull request that adds or changes an alias, since no level can be compared. Make that change alone: a person reviews it, and a maintainer merges it past the check.
 
