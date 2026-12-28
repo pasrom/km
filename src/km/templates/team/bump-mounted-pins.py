@@ -300,9 +300,10 @@ def open_pr(args, token: str) -> int:
             "head": args.open_pr, "base": "main", "body": body})
         print("opened", created["html_url"])
 
-    # workflow_dispatch is the one trigger GITHUB_TOKEN may start, and a dispatched run on the branch
-    # shows up on the pull request. km's ci.yml has the trigger; a ci.yml without it gets a 422, and
-    # the pull request then shows no check.
+    # The pull_request run of a pull request made with GITHUB_TOKEN waits until a person approves it. A
+    # dispatched run does not wait, and on the branch it shows up on the pull request. km's ci.yml has
+    # the trigger; a ci.yml without it gets a 422, and the pull request then shows no check before that
+    # approval.
     try:
         api(f"repos/{repo}/actions/workflows/ci.yml/dispatches", token, "POST", {"ref": args.open_pr})
         print("ci.yml dispatched on", args.open_pr)
