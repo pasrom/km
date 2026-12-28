@@ -1705,7 +1705,7 @@ GH
 printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$PY" > "$DF/rt/km-venv/bin/python"
 printf '#!/usr/bin/env bash\necho km\n' > "$DF/rt/km-bin/km"; chmod +x "$DF/bin/gh" "$DF/rt/km-venv/bin/python" "$DF/rt/km-bin/km"
 dstep(){ rm -f "$DF/out"; ( cd "$DB" && PATH="$DF/bin:$PATH" DATA="$DF/data" RUNNER_TEMP="$DF/rt" GITHUB_OUTPUT="$DF/out" \
-  GITHUB_REPOSITORY=o/b REPO=o/b bash -e "$F/dash-$1.sh" 2>&1 ); }
+  GITHUB_REF="${REF:-refs/heads/main}" GITHUB_REPOSITORY=o/b REPO=o/b bash -e "$F/dash-$1.sh" 2>&1 ); }
 CI="$DF/data/repos_o_b_contents_.github_workflows_ci.yml.raw"; S1="$(printf 'a%.0s' {1..40})"
 printf '      - uses: pasrom/km@%s # v1.28.0\n' "$S1" > "$CI"
 printf '{"object":{"sha":"tip"}}' > "$DF/data/repos_o_b_git_ref_heads_trunk.json"
@@ -1715,8 +1715,12 @@ printf '{}' > "$DF/data/repos_o_b.json"
 out="$(dstep pin)"; { [ ! -s "$DF/out" ] && out_has "could not read the default branch: nothing published"; } \
   && ok "dashboard: an answer without a default branch, nothing published, with a notice" || no "dashboard default branch empty ($out; $(cat "$DF/out" 2>/dev/null))"
 printf '{"default_branch":"trunk"}' > "$DF/data/repos_o_b.json"
-out="$(dstep pin)"; { grep -qx "default=trunk" "$DF/out" && grep -qx "sha=$S1" "$DF/out"; } \
+out="$(REF=refs/heads/trunk dstep pin)"; { grep -qx "default=trunk" "$DF/out" && grep -qx "sha=$S1" "$DF/out"; } \
   && ok "dashboard: the default branch read through the API (not the event, which a schedule may lack), its ci.yml read there and handed to publish" || no "dashboard default branch ($out; $(cat "$DF/out" 2>/dev/null))"
+for REF in refs/heads/Trunk refs/tags/trunk refs/heads/main; do
+  out="$(dstep pin)"; rc=$?; { [ "$rc" = 0 ] && [ ! -s "$DF/out" ] && out_has "this run is on $REF, not on the default branch trunk: nothing published"; } \
+    && ok "dashboard: a run on $REF beside the default branch trunk publishes nothing, with a notice, and does not fail" || no "dashboard on $REF ($rc: $out; $(cat "$DF/out" 2>/dev/null))"
+done; unset REF
 printf '{"default_branch":"main"}' > "$DF/data/repos_o_b.json"
 printf '{"object":{"sha":"tip"}}' > "$DF/data/repos_o_b_git_ref_heads_main.json"
 printf '      - uses: pasrom/km@%s # v1.27.1\n' "$S1" > "$CI"

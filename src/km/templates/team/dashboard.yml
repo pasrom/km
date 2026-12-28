@@ -46,6 +46,7 @@ on:
 # loses nothing: the run that replaced it reads later and publishes. A push or a run by hand on another
 # branch or a tag publishes nothing and gets a group of its own, so it never replaces a waiting run that
 # would publish. A scheduled run is always on the default branch, and its event may not name it.
+# A branch whose name differs from the default branch's only in case still shares the queue; build stops there.
 concurrency:
   group: dashboard-${{ github.event_name != 'schedule' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.run_id || 'queue' }}
   cancel-in-progress: false
@@ -115,6 +116,10 @@ jobs:
           set -euo pipefail
           if ! DEFAULT="$(gh api "repos/$REPO" --jq '.default_branch // empty')" || [ -z "$DEFAULT" ]; then
             echo "::notice::could not read the default branch: nothing published"; exit 0
+          fi
+          # GitHub's == ignores case, so the conditions of both jobs also pass on a branch `Main` beside `main`
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ]; then
+            echo "::notice::this run is on $GITHUB_REF, not on the default branch $DEFAULT: nothing published"; exit 0
           fi
           printf 'default=%s\n' "$DEFAULT" >> "$GITHUB_OUTPUT"
           if ! tip="$(gh api "repos/$REPO/git/ref/heads/$DEFAULT" --jq .object.sha)" \
