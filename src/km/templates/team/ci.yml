@@ -6,8 +6,9 @@ on:
   push:
     branches: [main]
   pull_request:
-  # A pull request a workflow opens with GITHUB_TOKEN starts no pull_request run; such a workflow
-  # dispatches this one on its branch instead, so the pull request gets its check.
+  # When a workflow opens or updates a pull request with GITHUB_TOKEN, the pull_request run waits until a
+  # person approves it. Such a workflow also dispatches this one on its branch: that run does not wait,
+  # so the pull request gets its check.
   workflow_dispatch:
 
 concurrency:

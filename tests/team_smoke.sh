@@ -566,7 +566,7 @@ sans_dispatch(){ kmpy -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])
 [ "$(on_keys "$T/.github/workflows/ci.yml")" = "push pull_request workflow_dispatch" ] && ok "init writes ci.yml with workflow_dispatch" || no "init ci.yml triggers ($(on_keys "$T/.github/workflows/ci.yml"))"
 [ "$(on_keys "$O/.github/workflows/ci.yml")" = "push pull_request workflow_dispatch" ] && ok "a copied-in ci.yml is rewritten with workflow_dispatch" || no "old ci.yml triggers"
 D="$F/dispatch"; mkdir -p "$D/.github/workflows"; printf 'meta: {profile: d}\n' > "$D/schema.local.yaml"
-grep -v "workflow_dispatch\|GITHUB_TOKEN starts no\|dispatches this one" "$T/.github/workflows/ci.yml" > "$D/.github/workflows/ci.yml"
+grep -v "workflow_dispatch\|with GITHUB_TOKEN, the\|dispatches this one\|gets its check" "$T/.github/workflows/ci.yml" > "$D/.github/workflows/ci.yml"
 printf '  extra:\n    steps: [{run: make}]\n' >> "$D/.github/workflows/ci.yml"     # the brain's own job stays
 before="$(sans_dispatch "$D/.github/workflows/ci.yml")"
 out="$(km upgrade --root "$D" 2>&1)"

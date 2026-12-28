@@ -510,7 +510,8 @@ def e17(ctx: Ctx, rec: Record) -> None:
 def e20(ctx: Ctx, rec: Record) -> None:
     """The mount is pinned one commit behind its head (the reset). bump-mounted-pins, dispatched on main
     with the App's secrets in the environment mounted-pins, opens a PR moving exactly that pin to the
-    head, and the ci it dispatches on the branch passes (a PR opened with GITHUB_TOKEN starts none)."""
+    head, and the ci it dispatches on the branch passes (the PR's own ci run waits for a person's
+    approval, since GITHUB_TOKEN opened the PR)."""
     if not ctx.cfg.mount or not ctx.environment_on_main("mounted-pins"):
         rec.result = "skip"
         rec.notes.append("no mount (KM_E2E_MOUNT_REPO), or no environment mounted-pins restricted to main for its App")

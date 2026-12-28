@@ -109,7 +109,7 @@ OLD_COPIES = {
 # are hashed with the runner placeholder, and a copy with the runner km wrote into it put back (shipped).
 SHIPPED = {
     "team/bump-mounted-pins.yml": {"c72b295b1ba76e65", "bb30b4db64fb033e", "139a62edc4339833", "20994093d5d54451", "b88def9eb10b9764", "d5b3452f58a770b0", "69b031c5622cb26d"},
-    "team/bump-mounted-pins.py": {"52f798d7ca2f7d32", "9dc066d86b74a44f"},
+    "team/bump-mounted-pins.py": {"52f798d7ca2f7d32", "9dc066d86b74a44f", "a0d21040776ab4a8"},
     "team/approve-fork-ci.yml": {"accf1785f4710b4e", "70ad9729fd426ebd", "e10d6138ae696efb", "5f87b231aff97388", "bac7f4477dadece9", "b944e6b5358d92dd", "3cfa0718da35ba7c"},
     "team/review-request-guide.yml": {"e2a600682b732ddc", "1a0d3ea14f80d3e7", "bf78ce9ff5ddd127", "ef4d8ea39fff6662"},
     "team/main-guard.yml": {"c2896be807a78e55", "80921af35464658e", "75dee4df6004f801", "3b2cb3023b0b3131"},
