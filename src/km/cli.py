@@ -51,7 +51,7 @@ COMMANDS = {
 }
 # they write the pins, check the km that is running, only read, or act on the clone, not the content
 NO_PIN_CHECK = {"init", "upgrade", "doctor", "list", "sync", "search", "ready", "automerge", "signoff", "dashboard"}
-SINCE = {"repin": "v1.4.0", "cite": "v1.8.0", "cites": "v1.8.0"}   # commands an older pinned km does not have
+SINCE = {"approve": "v1.2.0", "repin": "v1.4.0", "cite": "v1.8.0", "cites": "v1.8.0"}   # commands an older pinned km does not have
 OPTION_SINCE = {("promote", "--audience"): "v1.5.0", ("repin", "--cites"): "v1.8.0",   # options it does not have
                 ("validate", "--signoff-since"): "v1.12.0"}
 ARGS_SINCE = {"demote": "v1.11.0"}                                  # positional args it ignores (no option there takes a value)

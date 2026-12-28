@@ -400,6 +400,9 @@ repin "$S99" v99.0.0 "$V09_SHA" v0.9.0 "$O"/.github/workflows/*.yml "$O/.pre-com
 rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km repin --root "$O" any.md 2>&1)"; rc=$?
 { [ "$rc" = 2 ] && echo "$out" | grep -q "needs km v1.4.0, the brain pins v0.9.0" && [ ! -e "$F/runner-args" ]; } \
   && ok "a command the pinned km lacks says to upgrade" || no "command newer than the pin ($rc: $out)"
+rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km approve --root "$O" any.md --by X 2>&1)"; rc=$?
+{ [ "$rc" = 2 ] && echo "$out" | grep -q "needs km v1.2.0, the brain pins v0.9.0" && [ ! -e "$F/runner-args" ]; } \
+  && ok "km approve with a pin older than it says to upgrade" || no "approve newer than the pin ($rc: $out)"
 rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km repin --root "$O" --cites any.md --dir . 2>&1)"; rc=$?
 { [ "$rc" = 2 ] && echo "$out" | grep -q "needs km v1.8.0, the brain pins v0.9.0" && [ ! -e "$F/runner-args" ]; } \
   && ok "an option the pinned km lacks says to upgrade" || no "option newer than the pin ($rc: $out)"
