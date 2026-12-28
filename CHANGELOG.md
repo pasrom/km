@@ -26,6 +26,7 @@ Changed:
 
 Fixed:
 
+- `km doctor` gives a personal brain that is only on this computer a note, not a failure.
 - `km gen-index` skips examples in code fences, and escapes `#` and `?` in links.
 - `km promote` never overwrites a temporary file of yours.
 - bump-mounted-pins runs git without the runner's config and hooks, and empties the workspace first, which a self-hosted runner may keep from an earlier job.

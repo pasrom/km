@@ -30,7 +30,7 @@ Type this in Claude Code:
 /plugin install km@km
 ```
 
-Then open a brain and type `/km check my setup`. It names what is missing, with the fix. In a brain that is only on your computer, it reports the missing origin as a failure. You can ignore that one.
+Then open a brain and type `/km check my setup`. It names what is missing, with the fix. A brain that is only on your computer gets a note about the missing remote, not a failure (from 1.28.0; 1.27.1 reports a failure, which you can ignore).
 
 This documentation describes the main branch. The last release is v1.27.1, and what is marked "from 1.28.0" is not in it. The plugin differs: Claude Code installs it from the main branch, so a plugin that you install today has those parts, although it says 1.27.1. A plugin that you installed earlier stays as it is until the version number changes.
 
