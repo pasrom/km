@@ -386,6 +386,16 @@ repin "$KM_SHA" "$KM_REF" "$S99" v99.0.0 "$O"/.github/workflows/*.yml "$O/.pre-c
 KM_PINNED_RUNNER="$F/fake-uvx" km validate --root "$O" >/dev/null 2>&1
 grep -q -- "--no-config --from git+$KM_REPO_URL@$S99 km validate" "$F/runner-args" 2>/dev/null \
   && ok "a brain command runs the km version the brain pins" || no "pinned run ($(cat "$F/runner-args" 2>/dev/null))"
+# started by the plugin's launcher or this test, km is on PYTHONPATH: the pinned run must not import that one
+printf '#!/usr/bin/env bash\nprintf "%%s" "${PYTHONPATH-unset}" > "%s/runner-path"\n' "$F" > "$F/path-uvx"; chmod +x "$F/path-uvx"
+mkdir -p "$F/lib" "$F/other/km"; : > "$F/other/km/__init__.py"
+KM_PINNED_RUNNER="$F/path-uvx" PYTHONPATH="$F/lib$SEP$F/other" km validate --root "$O" >/dev/null 2>&1; got="$(cat "$F/runner-path")"
+rm -f "$F/runner-path"; (unset PYTHONPATH; KM_PINNED_RUNNER="$F/path-uvx" "$REPO/skills/km/bin/km" validate --root "$O" >/dev/null 2>&1)
+{ [ "$got" = "$F/lib" ] && [ "$(cat "$F/runner-path")" = unset ]; } \
+  && ok "the pinned km gets no PYTHONPATH entry that holds a km package, other entries stay" || no "pinned PYTHONPATH ($got / $(cat "$F/runner-path"))"
+rm -f "$F/runner-args"; KM_PINNED_RUNNER="$F/fake-uvx" km gen-index --root "$O" --chec >/dev/null 2>&1
+grep -q -- "km gen-index --chec\$" "$F/runner-args" 2>/dev/null \
+  && ok "a pinned km from v1.11.0 on judges its arguments itself" || no "an unknown argument with a newer pin ($(cat "$F/runner-args" 2>/dev/null))"
 repin "$S99" v99.0.0 "$V09_SHA" v0.9.0 "$O"/.github/workflows/*.yml "$O/.pre-commit-config.yaml"
 rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km repin --root "$O" any.md 2>&1)"; rc=$?
 { [ "$rc" = 2 ] && echo "$out" | grep -q "needs km v1.4.0, the brain pins v0.9.0" && [ ! -e "$F/runner-args" ]; } \
@@ -393,6 +403,9 @@ rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km repin --root "$
 rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km repin --root "$O" --cites any.md --dir . 2>&1)"; rc=$?
 { [ "$rc" = 2 ] && echo "$out" | grep -q "needs km v1.8.0, the brain pins v0.9.0" && [ ! -e "$F/runner-args" ]; } \
   && ok "an option the pinned km lacks says to upgrade" || no "option newer than the pin ($rc: $out)"
+rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km promote --root "$O" s n.txt --audience internal 2>&1)"; rc=$?
+{ [ "$rc" = 2 ] && echo "$out" | grep -q "needs km v1.5.0, the brain pins v0.9.0" && [ ! -e "$F/runner-args" ]; } \
+  && ok "km promote --audience with an older pin says to upgrade" || no "promote --audience newer than the pin ($rc: $out)"
 for a in "--signoff-since main" --signoff-since=main; do   # an option with a value, in either spelling
   rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km validate --root "$O" $a 2>&1)"; rc=$?
   { [ "$rc" = 2 ] && echo "$out" | grep -q "needs km v1.12.0, the brain pins v0.9.0" && [ ! -e "$F/runner-args" ]; } \
@@ -407,6 +420,21 @@ for a in "" --apply; do
   rm -f "$F/runner-args"; KM_PINNED_RUNNER="$F/fake-uvx" km demote --root "$O" $a >/dev/null 2>&1
   grep -qx -- ".* km demote${a:+ $a}" "$F/runner-args" 2>/dev/null && ok "km demote $a without docs still runs the pinned km" || no "km demote $a forwarded ($(cat "$F/runner-args" 2>/dev/null))"
 done
+# --help is this km's: a km before v1.11.0 ignored it in four commands, and `demote --apply --help` wrote
+bad=""; for a in "demote --apply --help" "demote --apply -h" "gen-index --help" "serve -h" "validate --help" "approve x.md --by X -h"; do
+  rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km $a --root "$O" 2>&1)"; rc=$?
+  { [ "$rc" = 0 ] && out_has "usage: km ${a%% *}" && [ ! -e "$F/runner-args" ]; } || bad+=" [$a]($rc: $out)"
+done
+[ -z "$bad" ] && ok "--help and -h print this km's usage and run no older pinned km" || no "help with an older pin:$bad"
+bad=""; for a in "demote --apply --dry-run" "gen-index --chec" "gen-index --check=1" "gen-index docs" "serve --dry-run" "validate --bogus"; do
+  rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km $a --root "$O" 2>&1)"; rc=$?
+  { [ "$rc" = 2 ] && out_has "which ignores ${a##* } and runs .km ${a%% *}. without it" && [ ! -e "$F/runner-args" ]; } || bad+=" [$a]($rc: $out)"
+done
+[ -z "$bad" ] && ok "an argument the older pinned km would ignore stops, and nothing runs" || no "ignored arguments:$bad"
+bad=""; for a in "gen-index --check" "validate x.md" serve; do
+  rm -f "$F/runner-args"; KM_PINNED_RUNNER="$F/fake-uvx" km $a --root "$O" >/dev/null 2>&1; grep -q -- "km $a\$" "$F/runner-args" 2>/dev/null || bad+=" [$a]"
+done
+[ -z "$bad" ] && ok "...and what it reads still runs it" || no "arguments the older km reads:$bad"
 for c in init upgrade doctor list sync ready; do   # NO_PIN_CHECK in cli.py: they run the km that was started
   rm -f "$F/runner-args"; out="$(KM_PINNED_RUNNER="$F/fake-uvx" km "$c" --root "$O" --help 2>&1)"; rc=$?
   { [ "$rc" = 0 ] && [ ! -e "$F/runner-args" ] && ! echo "$out" | grep -q "running that one"; } \

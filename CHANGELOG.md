@@ -34,6 +34,7 @@ Fixed:
 - `km serve` fills `updated` for a page that gives `date`. Before, it was empty.
 - Automerge's comment says that it checks again when ci passes, not when ci completes.
 - `km promote` from another repository says when `--author` is needed.
+- In a brain that pins another km version, the plugin's `km` runs that version. Before, it said so but ran its own code, so results could differ from ci. A brain on an old pin now gets that version's checks: `km upgrade` moves it. `--help` always comes from the installed km. On a pin before v1.11.0, `validate`, `gen-index`, `demote` and `serve` stop with exit 2 on an argument that version would ignore.
 
 ## 1.27.1 (2026-11-27)
 
