@@ -1,8 +1,10 @@
 # Refuses a push to main, where a commit got past no-commit-to-branch: main changes only through a merged
 # pull request (CONVENTIONS.md). Runs at pre-push, which `pre-commit install` sets up through
-# default_install_hook_types. pre-commit looks at the first ref of a push only and skips a push whose
-# commits the remote already has on another ref, so `git push origin main` is refused while a push of
-# several refs at once is not; a throwaway clone has no hooks, there the rule holds by itself.
+# default_install_hook_types. It guards against mistakes and is no boundary: pre-commit runs it for one
+# ref of a push, the first that git hands it. So `git push origin main` is refused, also the first push into
+# an empty repository. A push of several refs can get past it where another ref comes first, and so does a
+# push that creates main from commits the remote already has on another branch. A throwaway clone has no
+# hooks, there the rule holds by itself.
 - repo: local
   hooks:
     - id: no-push-to-main
