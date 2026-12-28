@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from km import KM_REF
 from km.paths import (ahead_behind, command, git, git_path, left_out, printable, repo_root, rev, sets_no_eol, skip_mount,
                       submodule_config)
-from km.pins import read_pins, version_key
+from km.pins import read_pins, version_key, workflow_files
 from km import remotes, runner
 from km.remotes import (Upstream, find_upstream, first_line, gh, github_repo, no_login, no_network, remote,
                         resolve_url, shown)
@@ -98,8 +98,14 @@ def has(root: Path, theirs: str, mine: str) -> bool:
 def check_origin(root: Path, offline: bool) -> str:
     """Origin answers, and the checked-out branch has everything the brain's upstream has: origin
     itself, or, for a fork, the upstream brain (then the fork's default branch on the host is
-    checked too). Returns the origin URL, "" when there is none."""
+    checked too). Returns the origin URL, "" when there is none: a note for a personal brain that is only
+    on this computer (no remote, no workflow), a failure for any other."""
     url = git("remote", "get-url", "origin", cwd=root).stdout.strip()
+    if not url and not workflow_files(root) and not git("remote", cwd=root).stdout.strip():
+        report("note", "the brain has no remote: it is only on this computer",
+               "nothing to do; for a copy elsewhere, `git remote add origin` with the URL of an empty private "
+               "repository, then push")
+        return ""
     if not url:
         report("FAIL", "the brain has no origin to pull from and push to",
                "clone the brain from its git host instead of copying the folder")

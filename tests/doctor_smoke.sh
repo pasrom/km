@@ -50,6 +50,20 @@ fix="$(sed -n 's/.*`\(git pull --rebase origin main\)`.*/\1/p' <<< "$out")"
 doctor --offline
 { [ "$rc" = 0 ] && out_has "skip  origin .* (offline)"; } && ok "--offline skips the origin" || no "--offline ($out)"
 
+# no origin: a failure in a team brain (it has workflows) and in a brain with another remote, a note in a
+# personal brain that is only on this computer
+git -C "$B" remote remove origin; doctor
+{ [ "$rc" = 1 ] && out_has "FAIL  the brain has no origin" && out_has "fix: clone the brain from its git host"; } \
+  && ok "a team brain without an origin fails" || no "team brain without origin ($out)"
+git -C "$B" remote add origin "$T/origin.git" && git -C "$B" fetch -q origin
+km init "$T/own" --initials DD >/dev/null; git -C "$T/own" init -q -b main && git -C "$T/own" add -A && git -C "$T/own" commit -q -m init
+cp "$B/.git/hooks/pre-commit" "$T/own/.git/hooks/pre-commit"
+out="$(cd "$T/own" && km doctor 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && out_has "note  the brain has no remote: it is only on this computer" && ! out_has "FAIL" && out_has "Everything needed is set up"; } \
+  && ok "a personal brain without a remote gets a note, exit 0" || no "personal brain without a remote ($rc: $out)"
+git -C "$T/own" remote add upstream "$T/origin.git"; out="$(cd "$T/own" && km doctor --offline 2>&1)"; rc=$?
+{ [ "$rc" = 1 ] && out_has "FAIL  the brain has no origin"; } && ok "...with a remote that is not origin it fails" || no "personal brain, no origin but a remote ($rc: $out)"
+
 # origin is a fork: the upstream brain (remote `upstream`) is what the branch and the fork must have
 git -C "$B" push -q origin main && git init -q --bare -b main "$T/up.git" && git -C "$B" push -q "$T/up.git" main && git -C "$B" remote add upstream "$T/up.git"
 doctor

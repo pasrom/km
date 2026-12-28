@@ -70,7 +70,7 @@ The hook is silent outside a brain and where km cannot run. Without network it c
 
 It takes what it expects from the brain alone:
 
-- its origin and upstream, the same upstream `km sync` follows. On a fork, both the checked-out branch and the fork's default branch on GitHub must have everything the upstream brain has.
+- its origin and upstream, the same upstream `km sync` follows. On a fork, both the checked-out branch and the fork's default branch on GitHub must have everything the upstream brain has. A brain without any remote and without workflows, so a personal one that is only on this computer, gets a note (from 1.28.0). Any other brain without an origin fails.
 - the brains it mounts (`.gitmodules`)
 - the km version it pins
 - the plugins its `.claude/settings.json` enables (`enabledPlugins`, with the marketplaces in `extraKnownMarketplaces`). A brain lists its plugins there for Claude Code anyway, which offers to add the marketplace when the folder is trusted.
