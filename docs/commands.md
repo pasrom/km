@@ -52,9 +52,9 @@ It needs git and Python 3.11 or newer. The plugin brings its own copy of km, so 
 
 Every command takes `--root DIR`. The default is the git work tree around the current directory.
 
-A brain pins a km version by its commit. When you run another version, km runs the pinned one through `uvx`, so your result matches ci. It compares the version numbers only: a km from the main branch that still calls itself 1.27.1 runs itself in a brain that pins 1.27.1. Where that is not possible (no uv, no network, a pin to a movable tag, workflows that disagree) it runs the installed km and says so. `KM_LOCAL=1` keeps the installed one.
+A brain pins a km version by its commit. When you run another version, km runs the pinned one through `uvx`, so your result matches ci. Up to 1.27.1 the plugin's `km` said that it did, but ran its own code. km compares the version numbers only: a km from the main branch that still calls itself 1.27.1 runs itself in a brain that pins 1.27.1. Where that is not possible (no uv, no network, a pin to a movable tag, workflows that disagree) it runs the installed km and says so. `KM_LOCAL=1` keeps the installed one.
 
-These always run the installed km: `init`, `upgrade`, `doctor`, `list`, `sync`, `search`, `ready`, `automerge`, `signoff`, `dashboard`.
+These always run the installed km: `init`, `upgrade`, `doctor`, `list`, `sync`, `search`, `ready`, `automerge`, `signoff`, `dashboard`, and `--help` of every command.
 
 Messages of km call a page a doc. A usage error exits with 2.
 

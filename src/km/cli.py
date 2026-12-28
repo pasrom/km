@@ -8,7 +8,8 @@ When this km is another version, a brain command runs the commit CI runs instead
 local results match CI; `KM_LOCAL=1` keeps this km. When that is not possible (no uv, offline, a
 movable tag instead of a commit, workflows that disagree) it runs this km and says so. A command,
 option or positional argument the pinned km lacks (SINCE, OPTION_SINCE, ARGS_SINCE) stops with a
-call to `km upgrade` instead. A hook pinned apart from CI gets a note. `init`, `upgrade`, `doctor`,
+call to `km upgrade` instead, as does one that the pinned km would ignore (READS). `--help` comes
+from this km. A hook pinned apart from CI gets a note. `init`, `upgrade`, `doctor`,
 `list`, `sync`, `search`, `ready`, `automerge`, `signoff` and `dashboard` (NO_PIN_CHECK) always run this km: they write the pins, check the km that
 runs, only read, or act on the clone.
 """
@@ -51,8 +52,13 @@ COMMANDS = {
 # they write the pins, check the km that is running, only read, or act on the clone, not the content
 NO_PIN_CHECK = {"init", "upgrade", "doctor", "list", "sync", "search", "ready", "automerge", "signoff", "dashboard"}
 SINCE = {"repin": "v1.4.0", "cite": "v1.8.0", "cites": "v1.8.0"}   # commands an older pinned km does not have
-OPTION_SINCE = {("repin", "--cites"): "v1.8.0", ("validate", "--signoff-since"): "v1.12.0"}   # options it does not have
+OPTION_SINCE = {("promote", "--audience"): "v1.5.0", ("repin", "--cites"): "v1.8.0",   # options it does not have
+                ("validate", "--signoff-since"): "v1.12.0"}
 ARGS_SINCE = {"demote": "v1.11.0"}                                  # positional args it ignores (no option there takes a value)
+# Before READS_ALL_SINCE these commands read only the options named here and ignored any other argument,
+# so a mistyped `gen-index --chekc` would write.
+READS_ALL_SINCE = "v1.11.0"
+READS = {"validate": set(), "gen-index": {"--check"}, "demote": {"--apply"}, "serve": set()}
 RUNNER = os.environ.get("KM_PINNED_RUNNER", "uvx")
 
 
@@ -88,13 +94,31 @@ def asks_help(args: list[str]) -> bool:
     return any(a in ("-h", "--help") for a in _split(args)[0])
 
 
+def ignored(cmd: str, args: list[str]) -> list[str]:
+    """The arguments a km before READS_ALL_SINCE ignores (ARGS_SINCE has demote's, validate takes files)."""
+    if cmd not in READS:
+        return []
+    options = [a for a in _split(args)[0] if a.startswith("-") and a != "-" and a not in READS[cmd]]
+    return options + (positional(args) if cmd in ("gen-index", "serve") else [])
+
+
 def _label(pins) -> str:
     return ", ".join(sorted(map(str, pins)))
 
 
+def _pinned_env(root: Path) -> dict[str, str]:
+    """The environment for the pinned km: without the PYTHONPATH entries that hold a km package (the
+    plugin's launcher puts its own there), or Python would import that one instead of the pinned."""
+    env = {**os.environ, "KM_LOCAL": "1", "KM_ROOT": str(root)}
+    if path := env.pop("PYTHONPATH", ""):
+        if keep := [p for p in path.split(os.pathsep) if not (Path(p) / "km/__init__.py").is_file()]:
+            env["PYTHONPATH"] = os.pathsep.join(keep)
+    return env
+
+
 def run_pinned(root: Path, cmd: str, rest: list[str]) -> int | None:
     """Run the km commit CI runs for this brain. None: run this km instead."""
-    if os.environ.get("KM_LOCAL"):
+    if os.environ.get("KM_LOCAL") or asks_help(rest):
         return None
     pins = read_pins(root)
     hook = pins.pop(".pre-commit-config.yaml", set())
@@ -114,15 +138,20 @@ def run_pinned(root: Path, cmd: str, rest: list[str]) -> int | None:
     need = max([v for (c, opt), v in OPTION_SINCE.items() if c == cmd and opt in given]
                + ([SINCE[cmd]] if cmd in SINCE else [])
                + ([ARGS_SINCE[cmd]] if cmd in ARGS_SINCE and positional(rest) else []), key=version_key, default=None)
-    if not why and need and (have := version_key(pin.version)) and have < version_key(need):
+    have = version_key(pin.version)
+    if not why and need and have and have < version_key(need):
         print(f"km: `km {cmd}` needs km {need}, the brain pins {_label(chosen)}; run `km upgrade` "
               f"first (KM_LOCAL=1 runs this km instead).", file=sys.stderr)
+        return 2
+    if not why and have and have < version_key(READS_ALL_SINCE) and (lost := ignored(cmd, rest)):
+        print(f"km: the brain pins {_label(chosen)}, which ignores {' '.join(lost)} and runs `km {cmd}` without it; "
+              f"leave it out, or run `km upgrade` first (KM_LOCAL=1 runs this km instead).", file=sys.stderr)
         return 2
     if not why:
         print(f"km: the brain pins km {_label(chosen)}; running that one (this is {KM_REF}; KM_LOCAL=1 keeps it)",
               file=sys.stderr)
         # --no-config: no uv.toml or [tool.uv] from the brain steers what the pinned km is fetched from
-        env = {**os.environ, "KM_LOCAL": "1", "KM_ROOT": str(root)}
+        env = _pinned_env(root)
         code = subprocess.run([RUNNER, "--quiet", "--no-config", *source, cmd, *rest], env=env).returncode
         if code == 0 or subprocess.run([RUNNER, "--quiet", "--no-config", *source, "--version"], env=env,
                                        capture_output=True).returncode == 0:
