@@ -1642,6 +1642,8 @@ here = on_ | {"github.event_name": "workflow_dispatch", "github.ref": "refs/head
 off = here | {"github.ref": "refs/heads/topic", "github.ref_name": "topic", "github.run_id": "14"}
 tag = here | {"github.ref": "refs/tags/main", "github.run_id": "15"}   # a tag named like the default branch
 side = push | {"github.event.repository.default_branch": "trunk", "github.run_id": "16"}   # a main beside the default branch
+bare = [{k: v for k, v in c.items() if "repository" not in k} for c in (push | {"github.run_id": "17"}, here | {"github.run_id": "18"})]   # an event without a repository
+need([(group(c), bool(ev(b["if"], c))) for c in bare] == [("dashboard-17", False), ("dashboard-18", False)], "a push or a run by hand whose event names no repository: a group of its own, no build")
 need([group(c) for c in (push, sched, here)] == ["dashboard-queue"] * 3, "one queue")
 need([group(c) for c in (off, tag, side)] == ["dashboard-14", "dashboard-15", "dashboard-16"], "a run on another branch or a tag in a group of its own")
 need([bool(ev(b["if"], c)) for c in (push, sched, here, off, tag, side)] == [True] * 3 + [False] * 3, "build: every run on the default branch, none on another or a tag")
