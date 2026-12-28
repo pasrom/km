@@ -20,8 +20,8 @@ name: dashboard
 # publish about 6 s, each job rounded up to a minute). Where GitHub has not yet computed the open pull
 # requests' merge states, as right after a merge, build waits 60 s once or twice: 3 or 4 billed minutes.
 # A state GitHub never computes costs every run both waits. In a private repository the schedule alone can
-# use more than GitHub Free includes a month (km's README has the numbers); a self-hosted runner
-# (`runner:` in schema.local.yaml) is not billed.
+# use more than GitHub Free includes a month (km's docs/workflows.md has the numbers); a self-hosted runner
+# (`runner:` in schema.local.yaml) is not billed (GitHub's prices of December 2026).
 # While the workflow is off, the Actions list still shows up to 52 skipped runs a weekday: expected, since a
 # schedule cannot read a variable, and free, since a skipped run starts no runner.
 # A merge made with GITHUB_TOKEN, automerge's default, starts no push run, so the data follows at the next

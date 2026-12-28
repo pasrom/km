@@ -270,7 +270,7 @@ This adds one to three small GraphQL requests to a run, and no REST request. Eac
 - The minutes come from measured durations: `build` about 30 seconds, `publish` about 6. Billing rounds each job up to a minute. A large brain may take longer.
 - A pull request whose state GitHub never computes costs every run both waits, so twice as much.
 - In a private repository these minutes count against the compute usage the plan includes each month: $12 on GitHub Free and $18 on GitHub Team. That is 2000 and 3000 minutes at $0.006 a minute on a standard Linux runner ([GitHub's prices](https://docs.github.com/en/billing/concepts/product-billing/github-actions) of December 2026). So the schedule alone, about $13.60, can use up more than the first and three quarters of the second.
-- A [self-hosted runner](self-hosted-runners.md) is not billed.
+- A [self-hosted runner](self-hosted-runners.md) is not billed (same source).
 - While `KM_DASHBOARD` is unset, the Actions list still shows up to 52 skipped runs a weekday. That is expected and free: a schedule cannot read a variable, and a skipped run starts no runner.
 
 ### Limits
